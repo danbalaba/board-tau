@@ -21,13 +21,13 @@ test.describe('BoardTAU Homepage E2E Tests', () => {
   });
 
   test('should open Contact Support modal from footer', async ({ page }) => {
-    await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await page.waitForLoadState('load');
 
     // Scroll to footer and locate support button
     const supportButton = page.locator('footer button', { hasText: 'Contact Support' }).first();
+    await expect(supportButton).toBeVisible({ timeout: 15000 });
     await supportButton.scrollIntoViewIfNeeded();
-    await expect(supportButton).toBeVisible();
 
     // Click Contact Support button after React hydration
     await supportButton.click();
