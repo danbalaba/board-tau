@@ -1,28 +1,34 @@
 "use server";
+
 import { revalidatePath } from "next/cache";
 import { Listing, Reservation } from "@prisma/client";
-
 import { db } from "@/lib/db";
 import { LISTINGS_BATCH } from "@/utils/constants";
 import { getCurrentUser } from "../user";
-import { stripe } from "@/lib/stripe";
 
 export const getReservations = async (args: Record<string, string>) => {
   try {
+    const currentUser = await getCurrentUser();
+    if (!currentUser) {
+      return { listings: [], nextCursor: null };
+    }
+
     const { listingId, userId, authorId, cursor } = args;
+    const isAdmin = currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN";
 
     const where: any = {};
 
-    if (userId) {
-      where.userId = userId;
-    }
-
-    if (listingId) {
-      where.listingId = listingId;
-    }
-
-    if (authorId) {
-      where.listing = { userId: authorId };
+    // Strictly scope queries to the authenticated caller unless admin
+    if (isAdmin) {
+      if (userId) where.userId = userId;
+      if (listingId) where.listingId = listingId;
+      if (authorId) where.listing = { userId: authorId };
+    } else if (authorId) {
+      where.listing = { userId: currentUser.id };
+      if (listingId) where.listingId = listingId;
+    } else {
+      where.userId = currentUser.id;
+      if (listingId) where.listingId = listingId;
     }
 
     const filterQuery: any = {
@@ -61,9 +67,9 @@ export const getReservations = async (args: Record<string, string>) => {
 
     const listings = reservations.map((reservation) => {
       const { id, startDate, endDate, totalPrice, listing } = reservation;
-
       return {
         ...listing,
+        businessInfo: undefined,
         reservation: { id, startDate, endDate, totalPrice },
       };
     });
@@ -81,48 +87,6 @@ export const getReservations = async (args: Record<string, string>) => {
   }
 };
 
-export const createReservation = async ({
-  listingId,
-  roomId,
-  startDate,
-  endDate,
-  totalPrice,
-  userId
-}: {
-  listingId: string;
-  roomId?: string;
-  startDate: Date | undefined;
-  endDate: Date | undefined;
-  totalPrice: number;
-  userId: string
-}) => {
-  try {
-    if (!listingId || !startDate || !endDate || !totalPrice)
-      throw new Error("Invalid data");
-
-    const durationInDays = Math.ceil((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24));
-
-    const reservation = await db.reservation.create({
-      data: {
-        userId,
-        listingId,
-        roomId: roomId || '',
-        startDate,
-        endDate,
-        durationInDays,
-        totalPrice,
-      },
-    });
-
-    revalidatePath(`/listings/${listingId}`);
-
-    return reservation;
-  } catch (error: any) {
-    console.error('Error creating reservation:', error)
-    throw new Error(error?.message);
-  }
-};
-
 export const deleteReservation = async (reservationId: string) => {
   try {
     const currentUser = await getCurrentUser();
@@ -135,38 +99,74 @@ export const deleteReservation = async (reservationId: string) => {
       throw new Error("Invalid ID");
     }
 
-
     const reservation = await db.reservation.findUnique({
-      where: {
-        id: reservationId,
-      }
+      where: { id: reservationId },
+      include: {
+        listing: { select: { userId: true } },
+        room: { select: { id: true, capacity: true, availableSlots: true } },
+      },
     });
 
     if (!reservation) {
       throw new Error("Reservation not found!");
     }
 
-    // CRITICAL: Restore slots if we are deleting an active/locked reservation
-    if (reservation.status === "RESERVED" || reservation.status === "CHECKED_IN") {
-      const occupantCount = (reservation as any).occupantsCount || 1;
+    const isOwner = reservation.userId === currentUser.id;
+    const isLandlord = reservation.listing?.userId === currentUser.id;
+    const isAdmin = currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN";
+    if (!isOwner && !isLandlord && !isAdmin) {
+      throw new Error("Forbidden: You are not authorized to delete this reservation.");
+    }
+
+    // Prevent strike-bypass and booking history tampering: non-admins cannot hard-delete
+    // active, paid, or completed stays; cancellations must flow through PUT /api/reservations/[id]/cancel.
+    if (!isAdmin && ["RESERVED", "CHECKED_IN", "COMPLETED"].includes(reservation.status)) {
+      throw new Error(
+        "Active or completed reservations cannot be deleted directly. Please use the cancellation workflow."
+      );
+    }
+
+    // Atomically delete first so concurrent double-clicks cannot restore slots twice
+    const deleted = await db.reservation.deleteMany({
+      where: {
+        id: reservationId,
+        ...(isAdmin
+          ? {}
+          : {
+              status: { notIn: ["RESERVED", "CHECKED_IN", "COMPLETED"] },
+              OR: [
+                { userId: currentUser.id },
+                { listing: { userId: currentUser.id } },
+              ],
+            }),
+      },
+    });
+
+    if (deleted.count === 0) {
+      throw new Error("Reservation could not be deleted or was already removed.");
+    }
+
+    // Only admins can delete active stays; restore slots safely capped at capacity
+    if (
+      isAdmin &&
+      (reservation.status === "RESERVED" || reservation.status === "CHECKED_IN") &&
+      reservation.room
+    ) {
+      const slotsToRestore = reservation.isSoloBuyout
+        ? reservation.room.capacity
+        : reservation.occupantsCount || 1;
+      const newSlots = Math.min(
+        reservation.room.capacity,
+        (reservation.room.availableSlots || 0) + slotsToRestore
+      );
       await db.room.update({
         where: { id: reservation.roomId },
         data: {
-          availableSlots: { increment: occupantCount },
-          status: "AVAILABLE"
-        }
+          availableSlots: newSlots,
+          status: "AVAILABLE",
+        },
       });
     }
-
-    await db.reservation.deleteMany({
-      where: {
-        id: reservationId,
-        OR: [
-          { userId: currentUser.id },
-          { listing: { userId: currentUser.id } },
-        ],
-      },
-    });
 
     revalidatePath("/reservations");
     revalidatePath(`/listings/${reservation.listingId}`);
@@ -174,113 +174,34 @@ export const deleteReservation = async (reservationId: string) => {
 
     return reservation;
   } catch (error: any) {
-    throw new Error(error.message)
+    throw new Error(error.message);
   }
 };
 
-
-export const createPaymentSession = async ({
-  listingId,
-  startDate,
-  endDate,
-  totalPrice,
-}: {
-  listingId: string;
-  startDate: Date | undefined;
-  endDate: Date | undefined;
-  totalPrice: number;
-}) => {
-  if (!listingId || !startDate || !endDate || !totalPrice)
-    throw new Error("Invalid data");
-
-  const listing = await db.listing.findUnique({
-    where: { id: listingId }
-  })
-
-  if (!listing) throw new Error("Listing not found!");
-
-  const user = await getCurrentUser();
-
-  if (!user) {
-    throw new Error("Please log in to reserve!");
-  }
-
-  // Try to create Stripe payment session
-  try {
-    // Check if Stripe is properly configured
-    if (!stripe) {
-      throw new Error("Stripe configuration error - using direct reservation instead");
-    }
-
-    const product = await stripe.products.create({
-      name: listing.title, // Use actual listing title instead of generic "Listing"
-      description: `Reservation for ${listing.title}`,
-      images: [listing.imageSrc],
-      default_price_data: {
-        currency: "PHP",
-        unit_amount: totalPrice * 100
-      }
-    })
-
-    const baseUrl = process.env.NEXT_PUBLIC_APP_URL || (process.env.NODE_ENV === 'production' ? 'https://yourdomain.com' : 'http://localhost:3000');
-
-     const stripeSession = await stripe.checkout.sessions.create({
-        success_url: `${baseUrl}/reservations`,
-       cancel_url: `${baseUrl}/listings/${listing.id}`,
-       payment_method_types: ['card'],
-       mode: 'payment',
-       customer_email: user?.email || undefined,
-       metadata: {
-         listingId,
-         startDate: String(startDate),
-         endDate: String(endDate),
-         totalPrice: String(totalPrice),
-         userId: user.id
-       },
-       line_items: [{ price: product.default_price as string, quantity: 1 }],
-       // Customize Stripe checkout branding
-       allow_promotion_codes: true,
-       locale: 'auto',
-       shipping_address_collection: { allowed_countries: [] },
-     });
-
-    return { url: stripeSession.url }
-  } catch (stripeError: any) {
-    console.error("Stripe payment session creation failed:", stripeError);
-    // Fallback to direct reservation creation if Stripe fails
-    await createReservation({
-      listingId,
-      startDate,
-      endDate,
-      totalPrice,
-      userId: user.id
-    });
-    return null; // Indicate reservation created directly
-  }
-}
-
 /**
- * NEW: Fetches the user's most recent active or future confirmed stay.
- * Used for the "Flexible Mode" overlap check.
+ * Fetches the currently authenticated user's most recent active or future confirmed stay.
  */
-export const getActiveStay = async (userId: string) => {
+export const getActiveStay = async (_userId?: string) => {
   try {
+    const currentUser = await getCurrentUser();
+    if (!currentUser) return null;
+
     const activeStay = await db.reservation.findFirst({
       where: {
-        userId,
+        userId: currentUser.id,
         status: { in: ["RESERVED", "CHECKED_IN"] },
         isArchived: false,
       },
       orderBy: {
-        endDate: "desc", // Get the one that ends furthest in the future
+        endDate: "desc",
       },
       select: {
         endDate: true,
         status: true,
         listing: {
-          select: { title: true }
-        }
-      }
+          select: { title: true },
+        },
+      },
     });
 
     return activeStay;

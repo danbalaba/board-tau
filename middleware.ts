@@ -1,60 +1,80 @@
 import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { 
-  strictLimiter, 
+import {
+  strictLimiter,
   aiLimiter,
-  publicLimiter, 
-  standardLimiter, 
+  publicLimiter,
+  standardLimiter,
   adminLimiter,
-  kycLimiter 
+  kycLimiter,
 } from "@/lib/rate-limit";
-import { createRestrictionToken, verifyRestrictionToken } from "@/lib/security-tokens";
+import {
+  createRestrictionToken,
+  verifyRestrictionToken,
+  isValidRestrictionEmail,
+} from "@/lib/security-tokens";
+
+function getClientIp(request: NextRequest): string {
+  const directIp = (request as any).ip;
+  if (typeof directIp === "string" && directIp.trim()) return directIp.trim();
+
+  const realIp = request.headers.get("x-real-ip");
+  if (realIp && realIp.trim()) return realIp.trim();
+
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded) {
+    // Take rightmost proxy-appended IP to prevent spoofed left-side XFF bypasses
+    const parts = forwarded.split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+
+  return "127.0.0.1";
+}
+
+function hasSessionCookie(request: NextRequest): boolean {
+  return Boolean(
+    request.cookies.get("next-auth.session-token")?.value ||
+      request.cookies.get("__Secure-next-auth.session-token")?.value
+  );
+}
 
 export async function middleware(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
-  const token = await getToken({
-    req: request,
-    secret: process.env.NEXTAUTH_SECRET,
-  });
-
-  // --- HOME PAGE ROLE REDIRECT ---
-  // Redirect logged-in internal roles away from the public home page instantly
-  if (pathname === "/") {
-    if (token?.role === "ADMIN" || token?.role === "SUPER_ADMIN") {
-      return NextResponse.redirect(new URL("/admin", request.url));
-    }
-    if (token?.role === "LANDLORD") {
-      return NextResponse.redirect(new URL("/landlord", request.url));
-    }
-  }
 
   // --- CUSTOM AUTH ERROR REDIRECTS ---
-  // Catch the AccountLocked, AccountSuspended, and AccountBanned errors from NextAuth and redirect to our high-fidelity pages
   if (pathname.startsWith("/api/auth/error")) {
     const errorParam = searchParams.get("error");
     if (errorParam?.startsWith("AccountLocked")) {
       const parts = errorParam.split(":");
-      const email = parts.length > 1 ? parts[1] : "";
+      const rawEmail = parts.length > 1 ? parts.slice(1).join(":").trim() : "";
       const url = new URL("/auth/locked", request.url);
       url.searchParams.set("secure", "1");
-      if (email) url.searchParams.set("email", email);
+      if (isValidRestrictionEmail(rawEmail)) {
+        url.searchParams.set("email", rawEmail.toLowerCase());
+      }
       return NextResponse.redirect(url);
     }
     if (errorParam?.startsWith("AccountSuspended")) {
       const parts = errorParam.split(":");
-      const email = parts.length > 1 ? parts[1] : "";
-      const token = createRestrictionToken(email, "suspended");
+      const rawEmail = parts.length > 1 ? parts.slice(1).join(":").trim() : "";
+      if (!isValidRestrictionEmail(rawEmail)) {
+        return NextResponse.redirect(new URL("/", request.url));
+      }
+      const restrictionToken = createRestrictionToken(rawEmail, "suspended");
       const url = new URL("/auth/suspended", request.url);
-      url.searchParams.set("token", token);
+      url.searchParams.set("token", restrictionToken);
       return NextResponse.redirect(url);
     }
     if (errorParam?.startsWith("AccountBanned")) {
       const parts = errorParam.split(":");
-      const email = parts.length > 1 ? parts[1] : "";
-      const token = createRestrictionToken(email, "banned");
+      const rawEmail = parts.length > 1 ? parts.slice(1).join(":").trim() : "";
+      if (!isValidRestrictionEmail(rawEmail)) {
+        return NextResponse.redirect(new URL("/", request.url));
+      }
+      const restrictionToken = createRestrictionToken(rawEmail, "banned");
       const url = new URL("/auth/banned", request.url);
-      url.searchParams.set("token", token);
+      url.searchParams.set("token", restrictionToken);
       return NextResponse.redirect(url);
     }
   }
@@ -64,104 +84,133 @@ export async function middleware(request: NextRequest) {
     if (searchParams.get("secure") !== "1") {
       return NextResponse.redirect(new URL("/", request.url));
     }
+    return NextResponse.next();
   }
 
   const authRestrictionPages = ["/auth/suspended", "/auth/banned"];
   if (authRestrictionPages.includes(pathname)) {
-    const token = searchParams.get("token");
-    const payload = verifyRestrictionToken(token);
+    const restrictionToken = searchParams.get("token");
+    const expectedReason = pathname === "/auth/banned" ? "banned" : "suspended";
+    const payload = verifyRestrictionToken(restrictionToken, expectedReason);
     if (!payload) {
       return NextResponse.redirect(new URL("/", request.url));
     }
+    return NextResponse.next();
   }
 
-  // --- API RATE LIMITING (DEMO-SAFE & MULTI-TIERED) ---
-  // 1. Safe exclusions: Background polling, webhooks, health checks, cron triggers
-  const isExcludedFromLimit = 
-    pathname.startsWith("/api/auth/session") || 
-    pathname.startsWith("/api/auth/callback") || 
-    pathname.startsWith("/api/auth/error") ||
-    pathname.startsWith("/api/webhooks") ||
-    pathname.startsWith("/api/health") ||
-    pathname.startsWith("/api/cron") ||
-    pathname.startsWith("/api/pusher") ||
-    pathname.startsWith("/api/edgestore") ||
-    pathname === "/blocked";
+  // Only decode JWT once when a session cookie actually exists
+  let token: Awaited<ReturnType<typeof getToken>> | null = null;
+  if (hasSessionCookie(request)) {
+    token = await getToken({
+      req: request,
+      secret: process.env.NEXTAUTH_SECRET,
+    });
+  }
 
-  // 2. Emergency demo bypass switch for peace of mind during live defense
-  const isDemoBypass = 
-    process.env.ENABLE_RATE_LIMIT === "false" ||
-    request.headers.get("x-boardtau-demo") === "capstone2026";
+  // --- PUBLIC QR VERIFICATION RATE LIMITING ---
+  if (pathname.startsWith("/verify")) {
+    const isRateLimitDisabled =
+      process.env.NODE_ENV !== "production" && process.env.ENABLE_RATE_LIMIT === "false";
+    if (!isRateLimitDisabled) {
+      try {
+        const ip = getClientIp(request);
+        const { success } = await publicLimiter.limit(`verify_${ip}`);
+        if (!success) {
+          return NextResponse.redirect(new URL("/blocked", request.url));
+        }
+      } catch (error) {
+        console.warn("[RateLimiter] Fail-open on /verify:", error);
+      }
+    }
+    return NextResponse.next();
+  }
 
-  if (pathname.startsWith("/api") && !isExcludedFromLimit && !isDemoBypass) {
-    // Key by authenticated User ID (prevents panelists on shared campus Wi-Fi from colliding)
-    const ip = (request as any).ip || request.headers.get("x-forwarded-for") || "127.0.0.1";
-    const identifier = token?.id ? `usr_${token.id}` : `ip_${ip}`;
-    
-    // Default: Standard Limiter (180 req / 1 min for Landlords & Tenants)
-    let limiter = standardLimiter;
+  // --- API RATE LIMITING ---
+  // Note: /api/auth/callback/credentials is explicitly RATE-LIMITED to block credential brute-force.
+  // Only OAuth provider callbacks, session reads, webhooks, health checks, pusher auth, edgestore,
+  // and read-only CDN-cached public discovery GET endpoints skip middleware Redis roundtrips.
+  const isOAuthCallback =
+    pathname.startsWith("/api/auth/callback") &&
+    !pathname.startsWith("/api/auth/callback/credentials");
 
-    if (
-      pathname.startsWith("/api/auth") || 
-      pathname.startsWith("/api/payments") || 
-      pathname.startsWith("/api/host-applications")
-    ) {
-      limiter = strictLimiter; // 40 req / 1 min
-    } else if (pathname.startsWith("/api/ai")) {
-      limiter = aiLimiter;     // 60 req / 1 min (Generous for continuous back-and-forth chat & search)
-    } else if (pathname.startsWith("/api/kyc")) {
-      limiter = kycLimiter;    // 10 req / 1 min (AWS Rekognition protection)
-    } else if (pathname.startsWith("/api/admin")) {
-      limiter = adminLimiter;  // 200 req / 1 min (Super Admin bulk management)
-    } else if (
-      (pathname === "/api/listings" && request.method === "GET") ||
+  const isPublicCdnRead =
+    request.method === "GET" &&
+    (pathname === "/api/listings" ||
       pathname.startsWith("/api/property-types") ||
       pathname.startsWith("/api/room-types") ||
       pathname.startsWith("/api/colleges") ||
-      pathname.startsWith("/api/routing")
+      pathname.startsWith("/api/attributes") ||
+      pathname.startsWith("/api/routing"));
+
+  const isExcludedFromLimit =
+    pathname.startsWith("/api/auth/session") ||
+    pathname.startsWith("/api/auth/csrf") ||
+    pathname.startsWith("/api/auth/providers") ||
+    isOAuthCallback ||
+    pathname.startsWith("/api/auth/error") ||
+    pathname.startsWith("/api/webhooks") ||
+    pathname.startsWith("/api/health") ||
+    pathname.startsWith("/api/pusher") ||
+    pathname.startsWith("/api/edgestore") ||
+    isPublicCdnRead ||
+    pathname === "/blocked";
+
+  // Allow disabling rate limits ONLY outside production (never via forged request headers)
+  const isRateLimitDisabled =
+    process.env.NODE_ENV !== "production" && process.env.ENABLE_RATE_LIMIT === "false";
+
+  if (pathname.startsWith("/api") && !isExcludedFromLimit && !isRateLimitDisabled) {
+    const ip = getClientIp(request);
+    const identifier = token?.id ? `usr_${token.id}` : `ip_${ip}`;
+
+    let limiter = standardLimiter;
+
+    if (
+      pathname.startsWith("/api/auth") ||
+      pathname.startsWith("/api/payments") ||
+      pathname.startsWith("/api/host-applications")
     ) {
-      limiter = publicLimiter; // 120 req / 1 min (Public browse & map interactions)
+      limiter = strictLimiter;
+    } else if (pathname.startsWith("/api/ai")) {
+      limiter = aiLimiter;
+    } else if (pathname.startsWith("/api/kyc")) {
+      limiter = kycLimiter;
+    } else if (pathname.startsWith("/api/admin")) {
+      limiter = adminLimiter;
     }
 
     try {
       const { success, limit, reset, remaining } = await limiter.limit(identifier);
 
       if (!success) {
-        // Redirect browser navigation to high-fidelity blocked page; return 429 for API fetch calls
         const accept = request.headers.get("accept");
         if (accept && accept.includes("text/html")) {
           return NextResponse.redirect(new URL("/blocked", request.url));
         }
 
         return new NextResponse(
-          JSON.stringify({ 
+          JSON.stringify({
             error: "Too many requests. Please wait a moment before trying again.",
-            message: "Rate limit exceeded" 
+            message: "Rate limit exceeded",
           }),
-          { 
+          {
             status: 429,
             headers: {
               "Content-Type": "application/json",
               "X-RateLimit-Limit": limit.toString(),
               "X-RateLimit-Remaining": remaining.toString(),
-              "X-RateLimit-Reset": reset.toString()
-            }
+              "X-RateLimit-Reset": reset.toString(),
+            },
           }
         );
       }
     } catch (error) {
-      // Fail-open: If Redis is temporarily unreachable, allow the request to pass smoothly
       console.warn("[RateLimiter] Fail-open on Redis timeout/error:", error);
     }
   }
 
-  // Admin routes protection
+  // --- ADMIN ROUTES PROTECTION ---
   if (pathname.startsWith("/admin")) {
-    const token = await getToken({
-      req: request,
-      secret: process.env.NEXTAUTH_SECRET,
-    });
-
     if (!token?.id) {
       const signInUrl = new URL("/", request.url);
       signInUrl.searchParams.set("callbackUrl", pathname);
@@ -170,11 +219,9 @@ export async function middleware(request: NextRequest) {
 
     const role = token.role as string | undefined;
     if (role !== "ADMIN" && role !== "SUPER_ADMIN") {
-      const unauthorizedUrl = new URL("/unauthorized", request.url);
-      return NextResponse.redirect(unauthorizedUrl);
+      return NextResponse.redirect(new URL("/unauthorized", request.url));
     }
 
-    // Role-based route protection
     const SUPER_ADMIN_ONLY_ROUTES = [
       "/admin/billing",
       "/admin/settings",
@@ -183,7 +230,9 @@ export async function middleware(request: NextRequest) {
       "/admin/overview",
     ];
 
-    const isSuperAdminRoute = SUPER_ADMIN_ONLY_ROUTES.some(route => pathname.startsWith(route));
+    const isSuperAdminRoute = SUPER_ADMIN_ONLY_ROUTES.some((route) =>
+      pathname.startsWith(route)
+    );
     if (isSuperAdminRoute && role !== "SUPER_ADMIN") {
       return NextResponse.redirect(new URL("/unauthorized", request.url));
     }
@@ -195,13 +244,8 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Landlord routes protection
+  // --- LANDLORD ROUTES PROTECTION ---
   if (pathname.startsWith("/landlord")) {
-    const token = await getToken({
-      req: request,
-      secret: process.env.NEXTAUTH_SECRET,
-    });
-
     if (!token?.id) {
       const signInUrl = new URL("/", request.url);
       signInUrl.searchParams.set("callbackUrl", pathname);
@@ -210,8 +254,7 @@ export async function middleware(request: NextRequest) {
 
     const role = token.role as string | undefined;
     if (role !== "LANDLORD") {
-      const unauthorizedUrl = new URL("/unauthorized", request.url);
-      return NextResponse.redirect(unauthorizedUrl);
+      return NextResponse.redirect(new URL("/unauthorized", request.url));
     }
 
     return NextResponse.next();
@@ -222,11 +265,10 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/",
     "/auth/:path*",
-    "/admin/:path*", 
+    "/admin/:path*",
     "/landlord/:path*",
     "/api/:path*",
-    "/verify/:path*"
+    "/verify/:path*",
   ],
 };

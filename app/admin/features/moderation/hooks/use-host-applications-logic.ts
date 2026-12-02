@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useHostApplications, useModerationDecision, useModerationDelete } from '@/app/admin/hooks/use-moderation';
 import { toast } from '@/app/admin/components/ui/sonner';
@@ -130,7 +130,13 @@ export function useHostApplicationsLogic({ range }: { range?: string } = {}) {
     });
   };
 
+  const inFlightRef = useRef<Set<string>>(new Set());
+
   const handleDecision = (id: string, action: 'approve' | 'reject' | 'archive' | 'unarchive', reason?: string) => {
+    const key = `decide:${id}`;
+    if (inFlightRef.current.has(key) || isDeciding) return;
+    inFlightRef.current.add(key);
+
     const targetApp = applications.find((a: any) => (a.id === id || a._id === id)) || selectedApplication || itemToArchive;
     const applicantName = targetApp?.user?.name || targetApp?.contactInfo?.fullName || 'Landlord Applicant';
     const appTitle = itemToArchive?.id === id 
@@ -177,6 +183,9 @@ export function useHostApplicationsLogic({ range }: { range?: string } = {}) {
         toast.error('Action Failed', {
           description: err.message || 'Database operation failed.'
         });
+      },
+      onSettled: () => {
+        inFlightRef.current.delete(key);
       }
     });
   };
@@ -201,6 +210,9 @@ export function useHostApplicationsLogic({ range }: { range?: string } = {}) {
 
   const handleConfirmDelete = async () => {
     if (!selectedApplication) return;
+    const key = `delete:${selectedApplication.id}`;
+    if (inFlightRef.current.has(key) || isDeleting) return;
+    inFlightRef.current.add(key);
     doDelete({ id: selectedApplication.id, entityType: 'hostApplication' }, {
       onSuccess: () => {
         toast.success('Host application and sensitive files permanently deleted.');
@@ -208,6 +220,9 @@ export function useHostApplicationsLogic({ range }: { range?: string } = {}) {
       },
       onError: (err: any) => {
         toast.error(`Error during deletion: ${err.message}`);
+      },
+      onSettled: () => {
+        inFlightRef.current.delete(key);
       }
     });
   };

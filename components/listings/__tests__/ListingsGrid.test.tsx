@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import ListingsGrid from '../ListingsGrid';
 import { getAIEnrichmentAction } from '@/app/actions/ai-enrichment';
 
@@ -68,7 +68,7 @@ describe('ListingsGrid Component', () => {
     expect(screen.getByTestId('load-more')).toBeInTheDocument();
   });
 
-  it('calls AI enrichment when searchParams are present', async () => {
+  it('calls AI enrichment only on explicit opt-in click when searchParams are present', async () => {
     (getAIEnrichmentAction as jest.Mock).mockResolvedValue({
       success: true,
       data: [
@@ -85,6 +85,12 @@ describe('ListingsGrid Component', () => {
         searchParamsObj={{ query: 'manila' }} 
       />
     );
+
+    // Must not auto-trigger AI on initial render
+    expect(getAIEnrichmentAction).not.toHaveBeenCalled();
+
+    const triggerBtn = screen.getByRole('button', { name: /Generate AI Match Highlights/i });
+    fireEvent.click(triggerBtn);
 
     await waitFor(() => {
       expect(getAIEnrichmentAction).toHaveBeenCalledTimes(1);

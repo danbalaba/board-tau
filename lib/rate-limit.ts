@@ -11,7 +11,7 @@ import redis from "./redis";
 export const strictLimiter = new Ratelimit({
   redis: redis,
   limiter: Ratelimit.slidingWindow(40, "1 m"),
-  analytics: true,
+  analytics: false,
   prefix: "ratelimit:strict",
 });
 
@@ -20,7 +20,7 @@ export const strictLimiter = new Ratelimit({
 export const aiLimiter = new Ratelimit({
   redis: redis,
   limiter: Ratelimit.slidingWindow(60, "1 m"),
-  analytics: true,
+  analytics: false,
   prefix: "ratelimit:ai",
 });
 
@@ -29,7 +29,7 @@ export const aiLimiter = new Ratelimit({
 export const publicLimiter = new Ratelimit({
   redis: redis,
   limiter: Ratelimit.slidingWindow(120, "1 m"),
-  analytics: true,
+  analytics: false,
   prefix: "ratelimit:public",
 });
 
@@ -38,7 +38,7 @@ export const publicLimiter = new Ratelimit({
 export const standardLimiter = new Ratelimit({
   redis: redis,
   limiter: Ratelimit.slidingWindow(180, "1 m"),
-  analytics: true,
+  analytics: false,
   prefix: "ratelimit:standard",
 });
 
@@ -47,7 +47,7 @@ export const standardLimiter = new Ratelimit({
 export const adminLimiter = new Ratelimit({
   redis: redis,
   limiter: Ratelimit.slidingWindow(200, "1 m"),
-  analytics: true,
+  analytics: false,
   prefix: "ratelimit:admin",
 });
 
@@ -56,7 +56,7 @@ export const adminLimiter = new Ratelimit({
 export const contactLimiter = new Ratelimit({
   redis: redis,
   limiter: Ratelimit.slidingWindow(3, "1 m"),
-  analytics: true,
+  analytics: false,
   prefix: "ratelimit:contact",
 });
 
@@ -65,7 +65,7 @@ export const contactLimiter = new Ratelimit({
 export const kycLimiter = new Ratelimit({
   redis: redis,
   limiter: Ratelimit.slidingWindow(10, "1 m"),
-  analytics: true,
+  analytics: false,
   prefix: "ratelimit:kyc",
 });
 

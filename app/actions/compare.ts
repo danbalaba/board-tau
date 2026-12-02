@@ -3,39 +3,73 @@
 import { db } from "@/lib/db";
 import { cache } from "@/lib/redis";
 
-export async function getComparedListings(ids: string[]) {
-  if (!ids || ids.length === 0) return [];
+const MAX_COMPARE_IDS = 5;
+const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
 
-  // Deterministic cache key based on sorted listing IDs
-  const sortedIds = [...ids].sort().join("_");
-  const cacheKey = cache.generateKey("compare:listings", { ids: sortedIds });
+export async function getComparedListings(ids: string[]) {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+
+  const sanitizedIds = Array.from(
+    new Set(ids.filter((id): id is string => typeof id === "string" && OBJECT_ID_REGEX.test(id)))
+  ).slice(0, MAX_COMPARE_IDS);
+
+  if (sanitizedIds.length === 0) return [];
+
+  const sortedIds = [...sanitizedIds].sort().join("_");
+  const cacheKey = cache.generateKey("compare:listings:v2", { ids: sortedIds });
 
   try {
-    // 1. Check Redis cache first
     const cachedData = await cache.get(cacheKey);
-    if (cachedData && Array.isArray(cachedData) && cachedData.length === ids.length) {
-      // Re-order to match requested array order
-      return ids
+    if (cachedData && Array.isArray(cachedData) && cachedData.length === sanitizedIds.length) {
+      return sanitizedIds
         .map((id) => cachedData.find((l: any) => l.id === id))
         .filter(Boolean);
     }
 
-    // 2. Cache miss: Query PostgreSQL database
     const listings = await db.listing.findMany({
       where: {
-        id: {
-          in: ids,
-        },
+        id: { in: sanitizedIds },
+        status: "ACTIVE",
+        isArchived: false,
       },
-      include: {
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        imageSrc: true,
+        roomCount: true,
+        bathroomCount: true,
+        price: true,
+        country: true,
+        region: true,
+        latitude: true,
+        longitude: true,
+        rating: true,
+        reviewCount: true,
+        amenities_list: true,
+        amenities_tags: true,
+        createdAt: true,
         user: {
-          select: { name: true, image: true }
+          select: { name: true, image: true },
         },
-        reviews: true,
+        reviews: {
+          where: { status: "approved", deletedAt: null },
+          select: {
+            id: true,
+            rating: true,
+            cleanliness: true,
+            accuracy: true,
+            communication: true,
+            location: true,
+            value: true,
+            comment: true,
+            createdAt: true,
+          },
+        },
         images: true,
         propertyType: true,
         listingLinks: {
-          include: { attribute: true }
+          include: { attribute: true },
         },
         rooms: {
           where: {
@@ -44,18 +78,17 @@ export async function getComparedListings(ids: string[]) {
           },
           include: {
             roomLinks: {
-              include: { attribute: true }
-            }
-          }
+              include: { attribute: true },
+            },
+          },
         },
       },
     });
 
-    const orderedListings = ids
+    const orderedListings = sanitizedIds
       .map((id) => listings.find((l: any) => l.id === id))
       .filter(Boolean);
 
-    // 3. Store in Redis for 30 minutes (1800s)
     if (orderedListings.length > 0) {
       await cache.set(cacheKey, orderedListings, 1800);
     }
@@ -66,4 +99,3 @@ export async function getComparedListings(ids: string[]) {
     return [];
   }
 }
-

@@ -180,20 +180,22 @@ async function buildHardFiltersAsync(params: any, isRelaxed: boolean = false) {
     }
 
     if (params.roomType) {
+      const safeRoomType = String(params.roomType).slice(0, 100);
+      const escapedRoomType = safeRoomType.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const resolvedRoomTypeOids = await resolveRoomTypeIds(params);
       if (resolvedRoomTypeOids) {
         roomAndConditions.push({
           $or: [
             { roomTypeDefinitionId: resolvedRoomTypeOids },
-            { roomType: params.roomType },
-            { name: { $regex: params.roomType, $options: "i" } }
+            { roomType: safeRoomType },
+            { name: { $regex: escapedRoomType, $options: "i" } }
           ]
         });
       } else {
         roomAndConditions.push({
           $or: [
-            { roomType: params.roomType },
-            { name: { $regex: params.roomType, $options: "i" } }
+            { roomType: safeRoomType },
+            { name: { $regex: escapedRoomType, $options: "i" } }
           ]
         });
       }
@@ -449,6 +451,7 @@ export async function executeComplexSearch(searchParams: Record<string, string>)
       pipeline.push({ $sort: sortStage });
       pipeline.push({ $skip: skip });
       pipeline.push({ $limit: limit });
+      pipeline.push({ $project: { businessInfo: 0 } });
 
       const rawResults = await prisma.listing.aggregateRaw({ pipeline });
 
@@ -464,28 +467,31 @@ export async function executeComplexSearch(searchParams: Record<string, string>)
         return null;
       };
 
-      const data = (rawResults as unknown as any[]).map((doc: any) => ({
-        ...doc,
-        id: doc._id['$oid'] || doc._id.toString(),
-        _id: undefined,
-        propertyType: doc.propertyTypeArr && doc.propertyTypeArr.length > 0 
-          ? { name: doc.propertyTypeArr[0].name, icon: doc.propertyTypeArr[0].icon } 
-          : null,
-        propertyTypeArr: undefined,
-        rooms: (doc.rooms_list || []).map((r: any) => ({
-          ...r,
-          id: r._id?.['$oid'] || r._id?.toString(),
+      const data = (rawResults as unknown as any[]).map((doc: any) => {
+        const { businessInfo: _strippedBusinessInfo, ...safeDoc } = doc;
+        return {
+          ...safeDoc,
+          id: doc._id['$oid'] || doc._id.toString(),
           _id: undefined,
-          price: unwrapMongoNumber(r.price) ?? r.price,
-          capacity: unwrapMongoNumber(r.capacity),
-          availableSlots: unwrapMongoNumber(r.availableSlots),
-        })),
-        categories: (doc.category || []).map((c: string) => ({ name: c, label: c })),
-        rating: unwrapMongoNumber(doc.rating),
-        reviewCount: unwrapMongoNumber(doc.reviewCount) ?? 0,
-        price: unwrapMongoNumber(doc.price) ?? doc.price,
-        aiHighlight: null as string | null,
-      }));
+          propertyType: doc.propertyTypeArr && doc.propertyTypeArr.length > 0 
+            ? { name: doc.propertyTypeArr[0].name, icon: doc.propertyTypeArr[0].icon } 
+            : null,
+          propertyTypeArr: undefined,
+          rooms: (doc.rooms_list || []).map((r: any) => ({
+            ...r,
+            id: r._id?.['$oid'] || r._id?.toString(),
+            _id: undefined,
+            price: unwrapMongoNumber(r.price) ?? r.price,
+            capacity: unwrapMongoNumber(r.capacity),
+            availableSlots: unwrapMongoNumber(r.availableSlots),
+          })),
+          categories: (doc.category || []).map((c: string) => ({ name: c, label: c })),
+          rating: unwrapMongoNumber(doc.rating),
+          reviewCount: unwrapMongoNumber(doc.reviewCount) ?? 0,
+          price: unwrapMongoNumber(doc.price) ?? doc.price,
+          aiHighlight: null as string | null,
+        };
+      });
 
       const result = { 
         data, 

@@ -229,8 +229,13 @@ export function useInquiryLogic(initialInquiries: { inquiries: Inquiry[]; nextCu
     return filteredInquiries.slice(startIndex, startIndex + itemsPerPage);
   }, [filteredInquiries, currentPage, itemsPerPage]);
 
+  const inFlightActionRef = useRef<Set<string>>(new Set());
+
   const handleConfirmDelete = useCallback(async () => {
     if (!selectedInquiry) return;
+    const key = `delete:${selectedInquiry.id}`;
+    if (inFlightActionRef.current.has(key)) return;
+    inFlightActionRef.current.add(key);
     setIsDeleting(true);
     try {
       const response = await fetch(`/api/landlord/inquiries?id=${selectedInquiry.id}`, { method: 'DELETE' });
@@ -249,12 +254,16 @@ export function useInquiryLogic(initialInquiries: { inquiries: Inquiry[]; nextCu
     } catch (error) {
       toastError({ title: 'ERROR', description: 'An unexpected error occurred.' });
     } finally {
+      inFlightActionRef.current.delete(key);
       setIsDeleting(false);
     }
   }, [selectedInquiry, success, toastError]);
 
   const handleConfirmArchive = useCallback(async () => {
     if (!selectedInquiry) return;
+    const key = `archive:${selectedInquiry.id}`;
+    if (inFlightActionRef.current.has(key)) return;
+    inFlightActionRef.current.add(key);
     setIsArchiving(true);
     try {
       const response = await fetch(`/api/landlord/inquiries?id=${selectedInquiry.id}`, {
@@ -273,11 +282,16 @@ export function useInquiryLogic(initialInquiries: { inquiries: Inquiry[]; nextCu
     } catch (error) {
       toastError('An error occurred');
     } finally {
+      inFlightActionRef.current.delete(key);
       setIsArchiving(false);
     }
   }, [selectedInquiry, success, toastError]);
 
   const handleRespond = useCallback(async (inquiryId: string, status: "APPROVED" | "REJECTED", message?: string) => {
+    const key = `respond:${inquiryId}`;
+    if (inFlightActionRef.current.has(key)) return;
+    inFlightActionRef.current.add(key);
+
     const targetInquiry = listings.find(i => i.id === inquiryId) || selectedInquiry;
     if (status === "APPROVED" && targetInquiry) {
       setApprovalLoaderInquiry(targetInquiry);
@@ -307,6 +321,7 @@ export function useInquiryLogic(initialInquiries: { inquiries: Inquiry[]; nextCu
       setApprovalLoaderInquiry(null);
       setRejectionLoaderInquiry(null);
     } finally {
+      inFlightActionRef.current.delete(key);
       setRespondingId(null);
     }
   }, [listings, selectedInquiry, queryClient, router, success, toastError]);

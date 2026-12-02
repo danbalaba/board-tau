@@ -44,9 +44,9 @@ export async function getAdminReviews(args: {
 export async function adminUpdateReviewStatus(
   reviewId: string,
   status: "approved" | "removed",
-  adminId: string
+  _adminId?: string
 ) {
-  await requireAdmin();
+  const admin = await requireAdmin();
 
   const review = await db.review.findUnique({
     where: { id: reviewId },
@@ -92,7 +92,7 @@ export async function adminUpdateReviewStatus(
   }
 
   await logAdminAction({
-    adminId,
+    adminId: admin.id,
     action: `review_${status}`,
     entityType: "Review",
     entityId: reviewId,

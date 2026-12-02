@@ -3,6 +3,8 @@
 import { db } from "@/lib/db";
 import { Role } from "@prisma/client";
 import { requireAdmin, logAdminAction } from "@/lib/admin";
+import { invalidateUserAuthCache } from "@/lib/auth";
+import { invalidateUserRbacCache } from "@/lib/rbac";
 
 const ADMIN_PAGE_SIZE = 20;
 
@@ -65,24 +67,27 @@ export async function getAdminUsers(args: {
 export async function adminUpdateUserStatus(
   userId: string,
   isActive: boolean,
-  adminId: string
+  _adminId?: string
 ) {
-  await requireAdmin();
+  const admin = await requireAdmin();
 
   const user = await db.user.findFirst({
     where: { id: userId, deletedAt: null },
     select: { id: true, role: true },
   });
   if (!user) throw new Error("User not found");
-  if (user.role === "ADMIN") throw new Error("Cannot deactivate another admin");
+  if (user.role === "SUPER_ADMIN" || (user.role === "ADMIN" && admin.role !== "SUPER_ADMIN")) {
+    throw new Error("Cannot modify another admin or super admin");
+  }
 
   await db.user.update({
     where: { id: userId },
     data: { isActive },
   });
+  await Promise.all([invalidateUserAuthCache(userId), invalidateUserRbacCache(userId)]);
 
   await logAdminAction({
-    adminId,
+    adminId: admin.id,
     action: isActive ? "user_activated" : "user_deactivated",
     entityType: "User",
     entityId: userId,
@@ -95,26 +100,28 @@ export async function adminUpdateUserStatus(
 /**
  * Soft delete a user
  * @param userId - User ID to delete
- * @param adminId - Admin performing the action
  * @returns Success status
  */
-export async function adminSoftDeleteUser(userId: string, adminId: string) {
-  await requireAdmin();
+export async function adminSoftDeleteUser(userId: string, _adminId?: string) {
+  const admin = await requireAdmin();
 
   const user = await db.user.findFirst({
     where: { id: userId, deletedAt: null },
     select: { id: true, role: true },
   });
   if (!user) throw new Error("User not found");
-  if (user.role === "ADMIN") throw new Error("Cannot delete another admin");
+  if (user.role === "SUPER_ADMIN" || (user.role === "ADMIN" && admin.role !== "SUPER_ADMIN")) {
+    throw new Error("Cannot delete another admin or super admin");
+  }
 
   await db.user.update({
     where: { id: userId },
     data: { deletedAt: new Date(), isActive: false },
   });
+  await Promise.all([invalidateUserAuthCache(userId), invalidateUserRbacCache(userId)]);
 
   await logAdminAction({
-    adminId,
+    adminId: admin.id,
     action: "user_soft_deleted",
     entityType: "User",
     entityId: userId,

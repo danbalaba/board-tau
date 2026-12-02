@@ -341,7 +341,7 @@ export const HostOnboardingContainer: React.FC<HostOnboardingContainerProps> = (
             livenessStatus={logic.livenessStatus}
             activeChallenge={logic.activeChallenge}
             setIsFaceAligned={logic.setIsFaceAligned}
-            isProcessing={logic.isProcessing}
+            isProcessing={logic.isSelfieProcessing}
             isEngineReady={logic.isEngineReady}
             isFlashActive={logic.isFlashActive}
             toggleCamera={() =>

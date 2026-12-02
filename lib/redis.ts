@@ -13,12 +13,17 @@ try {
     redis = new Redis({
       url: process.env.UPSTASH_REDIS_REST_URL,
       token: process.env.UPSTASH_REDIS_REST_TOKEN,
+      // Use standard "default" instead of "no-store" so Upstash HTTP POST calls
+      // do not opt ISR Server Component routes (like `/` and `/listings/[listingId]`)
+      // out of Vercel Edge static/ISR caching.
+      cache: 'default',
     });
   } else {
     // Fallback/Mock client for build time or development without Redis credentials
     redis = new Redis({
       url: 'https://placeholder-redis.upstash.io',
       token: 'placeholder-token',
+      cache: 'default',
     });
   }
 } catch (e) {
@@ -26,6 +31,7 @@ try {
   redis = new Redis({
     url: 'https://placeholder-redis.upstash.io',
     token: 'placeholder-token',
+    cache: 'default',
   });
 }
 

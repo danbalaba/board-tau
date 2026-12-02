@@ -24,13 +24,32 @@ interface InteractiveMapProps {
   onMapInteraction?: () => void;
 }
 
+const escapeHtml = (value: unknown): string =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const sanitizeSafeImageUrl = (url?: string): string => {
+  if (!url || typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (trimmed.startsWith("/") || trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+    return escapeHtml(trimmed);
+  }
+  return "";
+};
+
 // Helper to generate the exact HTML string for a listing icon
 const createListingIcon = (listing: any, isSelected: boolean) => {
-  const imgSrc = (typeof listing.imageSrc === 'string' && listing.imageSrc.startsWith('http'))
+  const rawImgSrc = (typeof listing.imageSrc === 'string' && (listing.imageSrc.startsWith('http') || listing.imageSrc.startsWith('/')))
     ? listing.imageSrc
     : (Array.isArray(listing.images) && listing.images[0]?.url)
       ? listing.images[0].url
       : 'https://res.cloudinary.com/dtg0zavxl/image/upload/v1727878437/BoardTAU/Assets/bnnwtyyvsh42iyn33d5y.jpg';
+  const imgSrc = sanitizeSafeImageUrl(rawImgSrc) || '/images/placeholder.jpg';
+  const safeTitle = escapeHtml(listing.title || 'Property');
 
   const pinSize = isSelected ? 56 : 44;
   const borderColor = isSelected ? '#f59e0b' : '#2f7d6d';
@@ -53,7 +72,7 @@ const createListingIcon = (listing: any, isSelected: boolean) => {
           transition:transform 0.2s ease,box-shadow 0.2s ease;
           cursor:pointer;
         ">
-          <img src="${imgSrc}" alt="${listing.title}" style="width:100%;height:100%;object-fit:cover;" />
+          <img src="${imgSrc}" alt="${safeTitle}" style="width:100%;height:100%;object-fit:cover;" />
         </div>
         <div class="listing-tooltip" style="
           position:absolute;
@@ -79,7 +98,7 @@ const createListingIcon = (listing: any, isSelected: boolean) => {
           max-width:180px;
           overflow:hidden;
           text-overflow:ellipsis;
-        ">${listing.title}</div>
+        ">${safeTitle}</div>
       </div>
     `,
     iconSize: [pinSize, pinSize],
@@ -284,8 +303,8 @@ export default function InteractiveMap({ onListingClick, onLandmarkClick, listin
             <!-- Premium Glassmorphism Pin (40px x 40px matching CollegeStep) -->
             <div class="relative z-10 w-10 h-10 rounded-full bg-white shadow-[0_6px_16px_rgba(0,0,0,0.18)] flex items-center justify-center transition-all duration-300 group-hover:scale-115 group-hover:shadow-[0_8px_24px_rgba(47,125,109,0.45)]" style="border: 2.5px solid var(--primary-color);">
               ${
-                landmark.logo
-                  ? `<img src="${landmark.logo}" alt="${landmark.name}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" />`
+                sanitizeSafeImageUrl(landmark.logo)
+                  ? `<img src="${sanitizeSafeImageUrl(landmark.logo)}" alt="${escapeHtml(landmark.name)}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" />`
                   : `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-color)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>`
               }
             </div>
@@ -319,7 +338,7 @@ export default function InteractiveMap({ onListingClick, onLandmarkClick, listin
               z-index: 100;
             " class="landmark-tooltip">
               <span style="width:5px;height:5px;border-radius:50%;background:var(--primary-color);flex-shrink:0;display:inline-block;"></span>
-              ${landmark.name}
+              ${escapeHtml(landmark.name)}
             </div>
           </div>
         `,

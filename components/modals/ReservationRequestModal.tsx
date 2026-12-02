@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import Modal from "./Modal";
 import Button from "@/components/common/Button";
 import { motion } from "framer-motion";
@@ -43,6 +43,8 @@ const ReservationRequestModal: React.FC<ReservationRequestModalProps> = ({
     message: "",
   });
   const [submitted, setSubmitted] = useState(false);
+  const [isLocalSubmitting, setIsLocalSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   // Step 2 handlers
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
@@ -60,6 +62,9 @@ const ReservationRequestModal: React.FC<ReservationRequestModalProps> = ({
 
   // Step 3 handlers
   const handleSubmit = async () => {
+    if (submittingRef.current || submitted || isLoading) return;
+    submittingRef.current = true;
+    setIsLocalSubmitting(true);
     try {
       const data = {
         ...formData,
@@ -70,6 +75,9 @@ const ReservationRequestModal: React.FC<ReservationRequestModalProps> = ({
       setSubmitted(true);
     } catch (error) {
       console.error("Error submitting reservation request:", error);
+      submittingRef.current = false;
+    } finally {
+      setIsLocalSubmitting(false);
     }
   };
 
@@ -316,7 +324,7 @@ const ReservationRequestModal: React.FC<ReservationRequestModalProps> = ({
             )}
 
             {/* Step 2: Review and Confirm (formerly Step 3) */}
-            {step === 2 && (
+            {step === 2 && !submitted && (
               <motion.div
                 initial={{ opacity: 0, x: -20 }}
                 animate={{ opacity: 1, x: 0 }}
@@ -410,9 +418,10 @@ const ReservationRequestModal: React.FC<ReservationRequestModalProps> = ({
                   </Button>
                   <Button
                     onClick={handleSubmit}
-                    disabled={isLoading}
+                    disabled={isLoading || isLocalSubmitting || submitted}
+                    isLoading={isLoading || isLocalSubmitting}
                   >
-                    {isLoading ? "Sending..." : "Send Request"}
+                    {isLoading || isLocalSubmitting ? "Sending..." : "Send Request"}
                   </Button>
                 </div>
               </motion.div>

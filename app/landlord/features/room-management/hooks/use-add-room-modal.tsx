@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useResponsiveToast } from '@/components/common/ResponsiveToast';
 import { useEdgeStore } from '@/lib/edgestore';
@@ -29,6 +29,8 @@ export const useAddRoomModal = ({
   const responsiveToast = useResponsiveToast();
   const [uploadingImages, setUploadingImages] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const submittingRef = useRef(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<File[]>([]);
   const [restoredDraft, setRestoredDraft] = useState(false);
@@ -382,10 +384,12 @@ export const useAddRoomModal = ({
   };
 
   const handleSubmit = async () => {
+    if (submittingRef.current || submitted || loading) return;
     if (!validateStep(3)) {
         setShakeKey(prev => prev + 1);
         return;
     }
+    submittingRef.current = true;
     setLoading(true);
     let imageUrls = [...formData.images];
 
@@ -398,9 +402,20 @@ export const useAddRoomModal = ({
       }
 
       const url = initialData ? `/api/landlord/rooms/${initialData.id}` : '/api/landlord/rooms';
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (!initialData) {
+        if (!idempotencyKeyRef.current) {
+          idempotencyKeyRef.current =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? crypto.randomUUID()
+              : `room-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        }
+        headers['Idempotency-Key'] = idempotencyKeyRef.current;
+      }
+
       const response = await fetch(url, {
         method: initialData ? 'PATCH' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           ...formData,
           name: formatCleanTitle(formData.name),
@@ -415,6 +430,7 @@ export const useAddRoomModal = ({
       });
 
       if (response.ok) {
+        idempotencyKeyRef.current = null;
         setSubmitted(true);
         clearDraftFromStorage(draftKey).catch(() => {});
         clearDraftFromStorage('add_room_modal_draft_general').catch(() => {});
@@ -427,6 +443,7 @@ export const useAddRoomModal = ({
         });
         
         setTimeout(() => {
+          submittingRef.current = false;
           onSuccess?.();
           onClose();
           setCurrentStep(1);
@@ -435,10 +452,12 @@ export const useAddRoomModal = ({
         }, 1500);
       } else {
         const err = await response.json();
+        submittingRef.current = false;
         responsiveToast.error({ title: "ERROR", description: err.message || 'Failed to save' });
       }
     } catch (error) {
       console.error(error);
+      submittingRef.current = false;
       responsiveToast.error({ title: "ERROR", description: 'An unexpected error occurred' });
     } finally {
       setLoading(false);

@@ -18,7 +18,6 @@ import Modal from "./Modal";
 import { registerUser } from "@/services/auth";
 import { sendOTP, verifyOTP } from "@/services/user/otp";
 import { validateOTP } from "@/lib/validators";
-import { createRestrictionToken } from "@/lib/security-tokens";
 import {
   signupResolver,
   loginResolver,

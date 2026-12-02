@@ -1,25 +1,52 @@
 "use server";
 
+import crypto from "crypto";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { headers } from "next/headers";
 import { strictLimiter } from "@/lib/rate-limit";
 import { captureAIGeneration } from "@/lib/posthog-ai";
 import { getCurrentUser } from "@/services/user";
+import { cache } from "@/lib/redis";
 
 /**
- * Re-implemented AI enrichment logic directly inside the server action.
- * Evaluates listings against user search parameters to provide tailored highlights.
+ * Evaluates listings against user search parameters to provide tailored highlights,
+ * with 24-hour Redis caching so repeated searches return immediately at 0 Gemini cost.
  */
 async function enrichSearchResultsWithAI(results: any[], searchParams: Record<string, string>) {
   if (!results.length || !searchParams) return results;
 
   try {
+    const cappedResults = results.slice(0, 20);
+    const cachePayload = JSON.stringify({
+      params: Object.keys(searchParams)
+        .sort()
+        .reduce((acc, k) => {
+          acc[k] = searchParams[k];
+          return acc;
+        }, {} as Record<string, string>),
+      ids: cappedResults.map((r) => r.id),
+    });
+    const cacheHash = crypto.createHash("sha256").update(cachePayload).digest("hex").slice(0, 24);
+    const cacheKey = `ai:enrich:${cacheHash}`;
+
+    const cachedHighlights = await cache.get(cacheKey);
+    if (Array.isArray(cachedHighlights)) {
+      return results.map((listing) => {
+        const match = cachedHighlights.find((h: any) => h.id === listing.id);
+        return { ...listing, aiHighlight: match ? match.aiHighlight : null };
+      });
+    }
+
     const geminiModel = process.env.GEMINI_MODEL || "gemini-3-flash-preview";
     const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || "");
     const model = genAI.getGenerativeModel({ model: geminiModel });
 
     const searchContext = JSON.stringify(searchParams);
-    const listingsMin = results.map(r => ({ id: r.id, title: r.title, description: r.description }));
+    const listingsMin = cappedResults.map((r) => ({
+      id: r.id,
+      title: String(r.title || "").slice(0, 120),
+      description: String(r.description || "").slice(0, 240),
+    }));
 
     const prompt = `You are a matching assistant. A user searched with these parameters: ${searchContext}.
     Here are the listings they got back: ${JSON.stringify(listingsMin)}
@@ -28,14 +55,13 @@ async function enrichSearchResultsWithAI(results: any[], searchParams: Record<st
 
     let text = "";
     let latency = 0;
-    
-    // Safely wrap the generation call so 429 Rate Limits don't crash the server component
+
     try {
       const t0 = Date.now();
       const response = await model.generateContent(prompt);
       latency = (Date.now() - t0) / 1000;
       text = response.response.text();
-      
+
       const user = await getCurrentUser();
       await captureAIGeneration({
         distinctId: user?.id ?? "anon:enrichment",
@@ -49,20 +75,24 @@ async function enrichSearchResultsWithAI(results: any[], searchParams: Record<st
       });
     } catch (apiError: any) {
       console.warn("AI Quota or API Error (safely caught):", apiError.message);
-      return results; // Return original results without highlights
+      return results;
     }
 
     text = text.replace(/^```json/g, "").replace(/```$/g, "").trim();
-    
-    let highlights = [];
+
+    let highlights: any[] = [];
     try {
       highlights = JSON.parse(text);
-    } catch (e) {
+    } catch {
       console.error("Failed to parse AI highlights JSON");
       return results;
     }
 
-    return results.map(listing => {
+    if (Array.isArray(highlights) && highlights.length > 0) {
+      await cache.set(cacheKey, highlights, 86400); // 24 hours
+    }
+
+    return results.map((listing) => {
       const match = highlights.find((h: any) => h.id === listing.id);
       return { ...listing, aiHighlight: match ? match.aiHighlight : null };
     });
@@ -72,25 +102,18 @@ async function enrichSearchResultsWithAI(results: any[], searchParams: Record<st
   }
 }
 
-/**
- * HI-2 FIX: Server Action wrapper for async AI enrichment.
- * This allows the client to trigger AI processing after the initial search results
- * are rendered, preventing search latency.
- */
 export async function getAIEnrichmentAction(
   results: any[],
   searchParams: Record<string, string>
 ) {
   try {
     const headersList = await headers();
-    const ip = headersList.get("x-forwarded-for") || "127.0.0.1";
-    
-    // Use the same strict limiter as other AI routes to prevent abuse
+    const ip = headersList.get("x-forwarded-for")?.split(",").pop()?.trim() || "127.0.0.1";
+
     const { success } = await strictLimiter.limit(`ai_enrichment_ratelimit_${ip}`);
     if (!success) {
       console.warn(`Rate limit exceeded for AI enrichment: ${ip}`);
-      // Fail silently for the user so it just doesn't show highlights, rather than throwing an error page
-      return { success: true, data: results }; 
+      return { success: true, data: results };
     }
 
     const enriched = await enrichSearchResultsWithAI(results, searchParams);

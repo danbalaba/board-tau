@@ -1,7 +1,7 @@
 import React from "react";
 import { db as prisma } from "@/lib/db";
 import { notFound } from "next/navigation";
-import { decryptEntityIdWithIntegrity } from "@/lib/encryption";
+import { decryptEntityIdStrict } from "@/lib/encryption";
 import {
   CheckCircle2,
   XCircle,
@@ -25,6 +25,8 @@ import {
 import Link from "next/link";
 import SafeImage from "@/components/common/SafeImage";
 
+export const dynamic = "force-dynamic";
+
 export const metadata = {
   title: "Boarding Pass Verification | BoardTAU",
   description: "Official boarding pass verification portal for BoardTAU reservations.",
@@ -43,8 +45,8 @@ export default async function SlipVerifyPage({ params }: SlipVerifyPageProps) {
     return notFound();
   }
 
-  // 1. Decrypt token with integrity verification
-  const tokenResult = decryptEntityIdWithIntegrity(id);
+  // 1. Strictly decrypt token (rejects raw unencrypted ObjectIds & tampered strings)
+  const tokenResult = decryptEntityIdStrict(id);
 
   // STATE A: CRYPTOGRAPHIC TAMPER / FORGERY DETECTED
   if (tokenResult.isTampered) {
@@ -153,6 +155,7 @@ export default async function SlipVerifyPage({ params }: SlipVerifyPageProps) {
         select: {
           id: true,
           status: true,
+          paymentStatus: true,
           startDate: true,
           endDate: true,
           durationInDays: true,
@@ -355,7 +358,23 @@ export default async function SlipVerifyPage({ params }: SlipVerifyPageProps) {
   else if (rawMethod === "BANK_TRANSFER") displayPaymentMethod = "Bank Transfer";
 
   const displayPaymentReference = reservation.paymentReference || `REF-${refCode}`;
-  const totalAmountStr = `PHP ${Number(reservation.totalPrice || 0).toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const totalAmountNum = Number(reservation.totalPrice || 0);
+  const isPaid = reservation.paymentStatus === "PAID";
+  const totalAmountStr = `PHP ${totalAmountNum.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const balanceDueStr = isPaid
+    ? "PHP 0.00"
+    : `PHP ${totalAmountNum.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const paymentBadgeLabel =
+    reservation.paymentStatus === "PAID"
+      ? "PAID IN FULL"
+      : reservation.paymentStatus === "REFUNDED"
+      ? "REFUNDED"
+      : reservation.paymentStatus === "FAILED"
+      ? "PAYMENT FAILED"
+      : "PAYMENT PENDING / UNPAID";
+  const paymentBadgeClasses = isPaid
+    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+    : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30";
 
   return (
     <div className="min-h-screen bg-[#F8FAF9] dark:bg-[#0B0F19] text-gray-900 dark:text-slate-100 flex flex-col items-center justify-between p-4 sm:p-8 relative overflow-hidden font-sans transition-colors duration-300">
@@ -491,19 +510,23 @@ export default async function SlipVerifyPage({ params }: SlipVerifyPageProps) {
               <span className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-slate-400 flex items-center gap-1.5">
                 <Receipt size={13} className="text-[#2f7d6d]" /> PAYMENT SETTLEMENT
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold border border-emerald-500/30">
-                PAID IN FULL
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${paymentBadgeClasses}`}>
+                {paymentBadgeLabel}
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
               <div>
-                <span className="text-[10px] text-gray-500 dark:text-slate-400 block">Total Billed & Paid</span>
+                <span className="text-[10px] text-gray-500 dark:text-slate-400 block">
+                  {isPaid ? "Total Billed & Paid" : "Total Billed"}
+                </span>
                 <span className="font-bold text-gray-900 dark:text-white text-sm">{totalAmountStr}</span>
               </div>
               <div>
                 <span className="text-[10px] text-gray-500 dark:text-slate-400 block">Balance Due</span>
-                <span className="font-bold text-emerald-600 dark:text-emerald-400 text-sm">PHP 0.00</span>
+                <span className={`font-bold text-sm ${isPaid ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
+                  {balanceDueStr}
+                </span>
               </div>
             </div>
 

@@ -91,12 +91,6 @@ export const navItems: NavItem[] = [
         url: '/admin/settings/features',
         icon: 'flag',
         shortcut: ['f', 'f']
-      },
-      {
-        title: 'System Backup',
-        url: '/admin/settings/backup',
-        icon: 'database',
-        shortcut: ['s', 'b']
       }
     ]
   }

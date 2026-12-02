@@ -1,5 +1,3 @@
-"use server";
-
 import { Resend } from 'resend';
 import validator from 'validator';
 import { render } from '@react-email/render';

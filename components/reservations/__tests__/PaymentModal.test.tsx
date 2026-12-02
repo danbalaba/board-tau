@@ -19,7 +19,12 @@ jest.mock('@/components/modals/Modal', () => {
 jest.mock('@/components/ui/slide-to-confirm', () => {
   return {
     SlideToConfirm: ({ onConfirm, text }: any) => (
-      <button data-testid="slide-confirm" onClick={() => onConfirm()}>
+      <button
+        data-testid="slide-confirm"
+        onClick={() => {
+          Promise.resolve(onConfirm()).catch(() => {});
+        }}
+      >
         {text}
       </button>
     )

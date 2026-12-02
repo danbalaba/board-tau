@@ -2,6 +2,7 @@
 
 import React, { Suspense, useEffect, useState } from "react";
 import { motion } from "framer-motion";
+import { Sparkles, Loader2 } from "lucide-react";
 import { staggerContainer, staggerItem } from "@/utils/motion";
 import ListingCard from "@/components/listings/ListingCard";
 import LoadMore from "@/components/listings/LoadMore";
@@ -24,73 +25,87 @@ export default function ListingsGrid({
   const [currentListings, setCurrentListings] = useState(initialListings);
   const [isEnriching, setIsEnriching] = useState(false);
 
-  // HI-2 FIX: Async AI Enrichment
-  // We show initial results immediately, then trigger AI reasoning in the background
-  useEffect(() => {
-    // Only enrich if we have results and no existing AI highlights
-    // and if we actually have search filters active
-    const needsEnrichment = 
-      initialListings.length > 0 && 
-      Object.keys(searchParamsObj).length > 0 &&
-      !initialListings.some(l => (l as any).aiHighlight);
-
-    if (needsEnrichment && !isEnriching) {
-      const enrich = async () => {
-        setIsEnriching(true);
-        try {
-          const result = await getAIEnrichmentAction(initialListings, searchParamsObj as any);
-          if (result.success && result.data) {
-            setCurrentListings(result.data);
-          }
-        } catch (err) {
-          console.error("Failed to enrich listings:", err);
-        } finally {
-          setIsEnriching(false);
-        }
-      };
-
-      enrich();
-    }
-  }, [initialListings, searchParamsObj]);
-
   // Sync state if initialListings changes (e.g. new search)
   useEffect(() => {
     setCurrentListings(initialListings);
   }, [initialListings]);
 
+  const hasFilters = Object.keys(searchParamsObj).length > 0;
+  const hasHighlights = currentListings.some((l) => Boolean((l as any).aiHighlight));
+
+  // Opt-in AI Match Highlights (prevents burning serverless CPU & Gemini quota on every filter click)
+  const handleGenerateHighlights = async () => {
+    if (isEnriching || currentListings.length === 0) return;
+    setIsEnriching(true);
+    try {
+      const result = await getAIEnrichmentAction(currentListings, searchParamsObj as Record<string, string>);
+      if (result.success && result.data) {
+        setCurrentListings(result.data);
+      }
+    } catch (err) {
+      console.error("Failed to enrich listings:", err);
+    } finally {
+      setIsEnriching(false);
+    }
+  };
+
   return (
-    <motion.section
-      className="main-container pt-4 md:pt-6 grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-4 lg:gap-8 xl:gap-6"
-      variants={staggerContainer}
-      initial="hidden"
-      animate="show"
-    >
-      {currentListings.map((listing, index) => {
-        const hasFavorited = favorites.includes(listing.id);
-        return (
-          <motion.div key={listing.id} variants={staggerItem}>
-            <ListingCard
-              data={listing}
-              hasFavorited={hasFavorited}
-              priority={index < 4}
-              aiHighlight={(listing as any).aiHighlight ?? undefined}
-            />
-          </motion.div>
-        );
-      })}
-      {nextCursor ? (
-        <div className="contents">
-          <Suspense fallback={null}>
-            <LoadMore
-              nextCursor={nextCursor}
-              fnArgs={searchParamsObj}
-              queryKey={["listings", searchParamsObj]}
-              favorites={favorites}
-            />
-          </Suspense>
+    <>
+      {hasFilters && currentListings.length > 0 && !hasHighlights && (
+        <div className="main-container pt-2 flex justify-end">
+          <button
+            type="button"
+            onClick={handleGenerateHighlights}
+            disabled={isEnriching}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold bg-primary/10 hover:bg-primary/20 text-primary dark:text-emerald-300 border border-primary/20 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            {isEnriching ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Generating AI Match Highlights...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Generate AI Match Highlights</span>
+              </>
+            )}
+          </button>
         </div>
-      ) : null}
-    </motion.section>
+      )}
+
+      <motion.section
+        className="main-container pt-4 md:pt-6 grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-4 lg:gap-8 xl:gap-6"
+        variants={staggerContainer}
+        initial="hidden"
+        animate="show"
+      >
+        {currentListings.map((listing, index) => {
+          const hasFavorited = favorites.includes(listing.id);
+          return (
+            <motion.div key={listing.id} variants={staggerItem}>
+              <ListingCard
+                data={listing}
+                hasFavorited={hasFavorited}
+                priority={index < 4}
+                aiHighlight={(listing as any).aiHighlight ?? undefined}
+              />
+            </motion.div>
+          );
+        })}
+        {nextCursor ? (
+          <div className="contents">
+            <Suspense fallback={null}>
+              <LoadMore
+                nextCursor={nextCursor}
+                fnArgs={searchParamsObj}
+                queryKey={["listings", searchParamsObj]}
+                favorites={favorites}
+              />
+            </Suspense>
+          </div>
+        ) : null}
+      </motion.section>
+    </>
   );
 }
-

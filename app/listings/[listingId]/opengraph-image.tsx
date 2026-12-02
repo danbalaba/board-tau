@@ -2,6 +2,7 @@ import { ImageResponse } from 'next/og';
 import { db } from '@/lib/db';
 
 export const runtime = 'nodejs';
+export const revalidate = 86400; // Cache generated OG card for 24 hours
 
 export const alt = 'BoardTAU Listing Preview';
 export const size = {
@@ -141,6 +142,9 @@ export default async function Image({ params }: { params: Promise<{ listingId: s
     ),
     {
       ...size,
+      headers: {
+        'Cache-Control': 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800',
+      },
     }
   );
 }

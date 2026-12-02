@@ -4,6 +4,7 @@ import { ApiResponseFormatter } from '@/lib/api-response';
 import { PrismaErrorHandler } from '@/lib/prisma-error-handler';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
+import { invalidateUserRbacCache } from '@/lib/rbac';
 import { z } from 'zod';
 
 const updateRoleSchema = z.object({
@@ -70,10 +71,10 @@ export async function PUT(
 ) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session || (session.user?.role !== 'ADMIN' && session.user?.role !== 'SUPER_ADMIN')) {
+    if (!session || session.user?.role !== 'SUPER_ADMIN') {
       return NextResponse.json(
-        ApiResponseFormatter.error('Unauthorized', 'You must be an admin to access this resource'),
-        { status: 401 }
+        ApiResponseFormatter.error('Forbidden', 'Only Super Admins can update roles'),
+        { status: session ? 403 : 401 }
       );
     }
 
@@ -113,6 +114,7 @@ export async function PUT(
       where: { id },
       data: validatedData
     });
+    await invalidateUserRbacCache();
 
     return NextResponse.json(
       ApiResponseFormatter.success(updatedRole, 'Role updated successfully')
@@ -139,10 +141,10 @@ export async function DELETE(
 ) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session || (session.user?.role !== 'ADMIN' && session.user?.role !== 'SUPER_ADMIN')) {
+    if (!session || session.user?.role !== 'SUPER_ADMIN') {
       return NextResponse.json(
-        ApiResponseFormatter.error('Unauthorized', 'You must be an admin to access this resource'),
-        { status: 401 }
+        ApiResponseFormatter.error('Forbidden', 'Only Super Admins can delete roles'),
+        { status: session ? 403 : 401 }
       );
     }
 

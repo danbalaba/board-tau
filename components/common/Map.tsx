@@ -36,6 +36,23 @@ interface MapProps {
   imageSrc?: string;
 }
 
+const escapeHtml = (value: unknown): string =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const sanitizeSafeImageUrl = (url?: string): string => {
+  if (!url || typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (trimmed.startsWith("/") || trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+    return escapeHtml(trimmed);
+  }
+  return "";
+};
+
 const Map: React.FC<MapProps> = ({ 
   center, 
   onLocationSelect, 
@@ -67,8 +84,8 @@ const Map: React.FC<MapProps> = ({
     : "0 4px 14px rgba(0,0,0,0.12), 0 0 0 1px rgba(47,125,109,0.15)";
 
   const getMarkerIcon = (propertyTitle?: string, photoSrc?: string) => {
-    const titleText = propertyTitle || "Property Location";
-    const activeLogo = photoSrc;
+    const titleText = escapeHtml(propertyTitle || "Property Location");
+    const activeLogo = sanitizeSafeImageUrl(photoSrc);
 
     const logoHtml = activeLogo
       ? `<img src="${activeLogo}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" />`
@@ -344,13 +361,13 @@ const Map: React.FC<MapProps> = ({
                 <div class="absolute w-8 h-8 rounded-full animate-ping pointer-events-none" style="background-color: rgba(13,148,136,0.45);"></div>
               ` : ''}
               <div class="relative z-10 ${isActive ? 'w-12 h-12' : 'w-9 h-9'} rounded-full bg-white shadow-[0_6px_16px_rgba(0,0,0,0.18)] flex items-center justify-center transition-all duration-300 group-hover:scale-110" style="border: ${isActive ? '3px' : '2px'} solid #0D9488;">
-                ${landmark.logo
-                  ? `<img src="${landmark.logo}" alt="${landmark.name}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" />`
+                ${sanitizeSafeImageUrl(landmark.logo)
+                  ? `<img src="${sanitizeSafeImageUrl(landmark.logo)}" alt="${escapeHtml(landmark.name)}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" />`
                   : `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0D9488" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>`
                 }
               </div>
               <div style="position:absolute;bottom:100%;left:50%;transform:translateX(-50%) translateY(-4px);opacity:0;transition:all 0.2s ease;pointer-events:none;white-space:nowrap;padding:5px 10px;border-radius:8px;font-size:11px;font-weight:700;font-family:'Inter',sans-serif;z-index:50;" class="landmark-tooltip">
-                ${landmark.name}
+                ${escapeHtml(landmark.name)}
               </div>
             </div>
           `,

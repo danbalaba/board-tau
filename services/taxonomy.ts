@@ -77,6 +77,12 @@ export async function getActivePropertyTypes() {
 
 export async function invalidatePropertyTypesCache() {
   try {
+    const { getServerSession } = await import("next-auth");
+    const { authOptions } = await import("@/lib/auth");
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
+      throw new Error("Unauthorized");
+    }
     await cache.del("taxonomy:propertyTypes:active");
     await cache.delPattern("taxonomy:roomTypes:*");
   } catch (error) {
@@ -142,6 +148,12 @@ export async function getActiveCampusColleges() {
 
 export async function invalidateCampusCollegesCache() {
   try {
+    const { getServerSession } = await import("next-auth");
+    const { authOptions } = await import("@/lib/auth");
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
+      throw new Error("Unauthorized");
+    }
     await cache.del("taxonomy:campusColleges:active");
   } catch (error) {
     console.error("invalidateCampusCollegesCache error:", error);

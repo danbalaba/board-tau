@@ -3,7 +3,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
 import { useSession } from "next-auth/react";
 import { pusherClient } from "@/lib/pusher-client";
-import { markNotificationsAsRead as serverMarkAsRead } from "@/services/notification";
+import { markNotificationsAsReadAction as serverMarkAsRead } from "@/app/actions/notifications";
 import { useResponsiveToast } from "@/components/common/ResponsiveToast";
 
 export type NotificationType = "inquiry" | "reservation" | "review" | "message";

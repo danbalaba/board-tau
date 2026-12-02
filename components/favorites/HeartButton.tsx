@@ -3,12 +3,13 @@ import React, { useState, useTransition, useEffect } from "react";
 import { AiFillHeart, AiOutlineHeart } from "react-icons/ai";
 import { useResponsiveToast } from "@/components/common/ResponsiveToast";
 import { useSession } from "next-auth/react";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { cn } from "@/utils/helper";
 import { updateFavorite } from "@/services/user/favorites";
+import { useFavorites, USER_FAVORITES_QUERY_KEY } from "@/hooks/use-favorites";
 
 interface HeartButtonProps {
   listingId: string;
@@ -22,8 +23,11 @@ const HeartButton: React.FC<HeartButtonProps> = ({
   showLabel = false,
 }) => {
   const router = useRouter();
+  const pathname = typeof usePathname === "function" ? usePathname() : "";
   const session = useSession();
   const status = session?.status;
+  const userId = (session?.data?.user as { id?: string } | undefined)?.id;
+  const { favoriteIds, hasLoaded } = useFavorites();
   const { error } = useResponsiveToast();
   const queryClient = useQueryClient();
   const [isPending, startTransition] = useTransition();
@@ -34,13 +38,13 @@ const HeartButton: React.FC<HeartButtonProps> = ({
     setMounted(true);
   }, []);
   
-  // Use the prop as the source of truth
-  const [hasFavorited, setHasFavorited] = useState(initialValue);
+  const derivedFavorite = hasLoaded ? favoriteIds.includes(listingId) : initialValue;
+  const [hasFavorited, setHasFavorited] = useState(derivedFavorite);
   
-  // Sync state with server prop
+  // Sync state with server prop or client favorites cache
   useEffect(() => {
-    setHasFavorited(initialValue);
-  }, [initialValue]);
+    setHasFavorited(derivedFavorite);
+  }, [derivedFavorite]);
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -64,19 +68,30 @@ const HeartButton: React.FC<HeartButtonProps> = ({
     const newValue = !hasFavorited;
     setHasFavorited(newValue);
 
+    const queryKey = [...USER_FAVORITES_QUERY_KEY, userId];
+    queryClient.setQueryData<string[]>(queryKey, (prev = []) => {
+      if (newValue) {
+        return prev.includes(listingId) ? prev : [listingId, ...prev];
+      }
+      return prev.filter((id) => id !== listingId);
+    });
+
     startTransition(async () => {
       try {
         await updateFavorite({
           listingId,
           favorite: newValue,
         });
-        // Invalidate React Query cache so components like SavedListView update instantly
+        queryClient.invalidateQueries({ queryKey: USER_FAVORITES_QUERY_KEY });
         queryClient.invalidateQueries({ queryKey: ['favorites'] });
-        // Silently refresh in background so favorites page stays in sync
-        router.refresh();
+        // Only refresh RSC on the server-rendered /favorites page to remove unhearted cards
+        if (pathname === "/favorites") {
+          router.refresh();
+        }
       } catch (err) {
         // Revert on failure
         setHasFavorited(!newValue);
+        queryClient.invalidateQueries({ queryKey: USER_FAVORITES_QUERY_KEY });
         error("Failed to update favorite");
       }
     });

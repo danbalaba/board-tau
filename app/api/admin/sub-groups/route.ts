@@ -37,6 +37,24 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401 }
+      );
+    }
+    if (session.user.role !== "SUPER_ADMIN") {
+      const { hasPermission } = await import("@/lib/rbac");
+      const permitted = await hasPermission(session.user.id, "CONFIGURE_SYSTEM");
+      if (!permitted) {
+        return NextResponse.json(
+          { success: false, message: "Forbidden: Missing CONFIGURE_SYSTEM permission" },
+          { status: 403 }
+        );
+      }
+    }
+
     const body = await request.json();
     const { key, type, title, subtitle, tabLabel, displayOrder, isActive } = body;
 
@@ -75,31 +93,20 @@ export async function POST(request: Request) {
 
     // Audit Logging
     try {
-      const session = await getServerSession(authOptions);
-      let adminId = session?.user?.id;
-      if (!adminId) {
-        const adminUser = await db.user.findFirst({
-          where: { role: { in: ["SUPER_ADMIN", "ADMIN"] } },
-          select: { id: true },
-        });
-        adminId = adminUser?.id;
-      }
-      if (adminId) {
-        await db.adminActivityLog.create({
-          data: {
-            adminId,
-            action: "CREATE_SUB_GROUP",
-            entityType: "AttributeSubGroup",
-            entityId: subGroup.id,
-            details: JSON.stringify({
-              key: subGroup.key,
-              type: subGroup.type,
-              tabLabel: subGroup.tabLabel,
-              title: subGroup.title,
-            }),
-          },
-        });
-      }
+      await db.adminActivityLog.create({
+        data: {
+          adminId: session.user.id,
+          action: "CREATE_SUB_GROUP",
+          entityType: "AttributeSubGroup",
+          entityId: subGroup.id,
+          details: JSON.stringify({
+            key: subGroup.key,
+            type: subGroup.type,
+            tabLabel: subGroup.tabLabel,
+            title: subGroup.title,
+          }),
+        },
+      });
     } catch (logErr) {
       console.error("Audit log creation error in POST /api/admin/sub-groups:", logErr);
     }

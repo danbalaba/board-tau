@@ -12,7 +12,8 @@ jest.mock('next-auth/react', () => ({
 }));
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ refresh: jest.fn() })
+  useRouter: () => ({ refresh: jest.fn() }),
+  usePathname: () => '/',
 }));
 
 jest.mock('@/services/user/favorites', () => ({
@@ -40,6 +41,7 @@ describe('HeartButton', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    queryClient.clear();
     (useResponsiveToast as jest.Mock).mockReturnValue({ error: mockError });
   });
 

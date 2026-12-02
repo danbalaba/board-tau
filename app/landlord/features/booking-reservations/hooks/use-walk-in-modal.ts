@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { format } from "date-fns";
 import { DateRange } from "react-day-picker";
@@ -35,6 +35,8 @@ export const useWalkInModal = (
   const totalSteps = 4; // 1: Room, 2: Guest, 3: Stay & Payment, 4: Review
   const [submitted, setSubmitted] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const submittingRef = useRef(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
   const [direction, setDirection] = useState(0);
   const [showCalendar, setShowCalendar] = useState(false);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
@@ -150,8 +152,16 @@ export const useWalkInModal = (
   };
 
   const onSubmitForm = async (data: WalkInFormData) => {
+    if (submittingRef.current || submitted) return;
+    submittingRef.current = true;
     try {
       setIsUploading(true);
+      if (!idempotencyKeyRef.current) {
+        idempotencyKeyRef.current =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `walkin-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      }
 
       const requestData = {
         listingId: data.listingId,
@@ -171,7 +181,10 @@ export const useWalkInModal = (
 
       const res = await fetch("/api/landlord/reservations/walk-in", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKeyRef.current,
+        },
         body: JSON.stringify(requestData)
       });
 
@@ -180,12 +193,14 @@ export const useWalkInModal = (
         throw new Error(text || "Failed to create walk-in reservation");
       }
 
+      idempotencyKeyRef.current = null;
       setSubmitted(true);
       responsiveToast.success({ 
         title: data.paymentType === 'DIRECT_RENT' ? "Walk-In Check-In Recorded!" : "Walk-In Reservation Recorded!", 
         description: "The walk-in record has been saved into your property portal." 
       });
       setTimeout(() => {
+        submittingRef.current = false;
         onSuccess();
         onClose();
       }, 1500);
@@ -193,6 +208,7 @@ export const useWalkInModal = (
     } catch (error: any) {
       console.error("Error submitting walk-in:", error);
       responsiveToast.error({ title: "Submission Error", description: error.message || "Failed to submit. Please try again." });
+      submittingRef.current = false;
     } finally {
       setIsUploading(false);
     }

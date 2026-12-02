@@ -60,9 +60,9 @@ export async function getAdminListings(args: {
 export async function updateListingStatus(
   listingId: string,
   status: 'ACTIVE' | 'REJECTED' | 'FLAGGED',
-  adminId: string
+  _adminId?: string
 ) {
-  await requireAdmin();
+  const admin = await requireAdmin();
 
   const listing = await db.listing.findUnique({ where: { id: listingId } });
   if (!listing) throw new Error("Listing not found");
@@ -73,7 +73,7 @@ export async function updateListingStatus(
   });
 
   await logAdminAction({
-    adminId,
+    adminId: admin.id,
     action: `listing_${status}`,
     entityType: "Listing",
     entityId: listingId,

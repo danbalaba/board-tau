@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import Modal from "../modals/Modal";
 import { 
@@ -89,6 +89,8 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
   const [isContractAgreed, setIsContractAgreed] = useState(false);
   const [isPreviewingContract, setIsPreviewingContract] = useState(false);
   const [isSummaryExpanded, setIsSummaryExpanded] = useState(true);
+  const submittingRef = useRef(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
 
   const paymentMethods: PaymentMethod[] = [
     {
@@ -156,19 +158,32 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
   };
 
   const handlePayment = async () => {
+    if (submittingRef.current) return;
+
     if (!isContractAgreed) {
-      setError("Please review and agree to the Lease Contract terms before proceeding.");
-      return;
+      const msg = "Please review and agree to the Lease Contract terms before proceeding.";
+      setError(msg);
+      throw new Error(msg);
     }
 
+    submittingRef.current = true;
     setIsProcessing(true);
     setError(null);
 
+    if (!idempotencyKeyRef.current) {
+      idempotencyKeyRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `pay_${reservation.id}_${Date.now()}`;
+    }
+
+    let isRedirecting = false;
     try {
       const response = await fetch(`/api/reservations/${reservation.id}/payment`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKeyRef.current,
         },
         body: JSON.stringify({
           paymentMethod: selectedMethod,
@@ -180,7 +195,7 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
         try {
           const errorData = await response.json();
           errorMsg = errorData.message || errorMsg;
-        } catch (jsonErr) {
+        } catch {
           errorMsg = `Server error (${response.status}). Please check your connection or try again.`;
         }
         throw new Error(errorMsg);
@@ -189,15 +204,22 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
       const data = await response.json();
 
       if (data.url) {
+        isRedirecting = true;
         window.location.href = data.url;
       } else {
+        idempotencyKeyRef.current = null;
         onPaymentSuccess?.();
         onClose();
       }
     } catch (err: any) {
       setError(err.message || "An error occurred during payment");
+      throw err;
     } finally {
-      setIsProcessing(false);
+      // Keep the payment modal locked while the browser is navigating to Stripe/PayMongo
+      if (!isRedirecting) {
+        submittingRef.current = false;
+        setIsProcessing(false);
+      }
     }
   };
 

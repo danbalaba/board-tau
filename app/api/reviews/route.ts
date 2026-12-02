@@ -6,6 +6,10 @@ import { sendNewReviewEmail, sendReviewReceiptEmail } from "@/services/email/not
 import { getPostHogClient } from "@/lib/posthog-server";
 import { createNotification, broadcastStatusChange } from "@/services/notification";
 import { encryptEntityId } from "@/lib/encryption";
+import { acquireSingleFlightLock, releaseSingleFlightLock } from "@/lib/payments/idempotency";
+
+const isValidRating = (v: unknown): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 5;
 
 export async function POST(request: Request) {
   try {
@@ -37,12 +41,34 @@ export async function POST(request: Request) {
       value
     } = body;
 
-    // 1. Basic Validation
-    if (!listingId || rating === undefined || cleanliness === undefined || accuracy === undefined || communication === undefined || location === undefined || value === undefined) {
-      return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+    // 1. Strict Rating & Required Field Validation
+    if (
+      !listingId ||
+      !reservationId ||
+      !isValidRating(rating) ||
+      !isValidRating(cleanliness) ||
+      !isValidRating(accuracy) ||
+      !isValidRating(communication) ||
+      !isValidRating(location) ||
+      !isValidRating(value)
+    ) {
+      return NextResponse.json(
+        { error: "Missing required fields or ratings outside valid 1-5 range" },
+        { status: 400 }
+      );
     }
 
-    // ... existing reservation checks ...
+    // Single-flight lock on (userId, reservationId) prevents concurrent duplicate review creation
+    const reviewLockKey = `lock:review:${currentUser.id}:${reservationId}`;
+    const lockAcquired = await acquireSingleFlightLock(reviewLockKey, 20);
+    if (!lockAcquired) {
+      return NextResponse.json(
+        { error: "Your review is already being submitted. Please wait." },
+        { status: 409 }
+      );
+    }
+
+    try {
     const reservation = await db.reservation.findUnique({
       where: { id: reservationId },
       include: {
@@ -56,16 +82,21 @@ export async function POST(request: Request) {
     }
 
     if (reservation.userId !== currentUser.id) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+    }
+
+    // Prevent reviewing an unrelated listing using another reservation's ID
+    if (reservation.listingId !== listingId) {
+      return NextResponse.json({ error: "Reservation does not match the specified listing" }, { status: 400 });
     }
 
     if (reservation.status !== "COMPLETED") {
-       return NextResponse.json({ error: "You can only review completed stays" }, { status: 400 });
+      return NextResponse.json({ error: "You can only review completed stays" }, { status: 400 });
     }
 
-    // 3. Enforce Single Review per Reservation (since DB unique constraint was removed for MongoDB compatibility)
+    // Enforce single review per reservation
     if ((reservation as any).reviews.length > 0) {
-       return NextResponse.json({ error: "You have already reviewed this stay" }, { status: 400 });
+      return NextResponse.json({ error: "You have already reviewed this stay" }, { status: 409 });
     }
 
     // 4. Create the Review
@@ -241,6 +272,9 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json(review);
+    } finally {
+      await releaseSingleFlightLock(reviewLockKey);
+    }
   } catch (error: any) {
     console.error("[REVIEWS_POST]", error);
     return NextResponse.json({ error: "Internal Error" }, { status: 500 });

@@ -3,8 +3,20 @@ import { db } from '@/lib/db';
 import { ApiResponseFormatter } from '@/lib/api-response';
 import { PrismaErrorHandler } from '@/lib/prisma-error-handler';
 import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { authOptions, invalidateUserAuthCache } from '@/lib/auth';
+import { invalidateUserRbacCache } from '@/lib/rbac';
 import { logAdminAction } from '@/lib/admin';
+
+const SAFE_MODERATION_USER_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  image: true,
+  role: true,
+  phoneNumber: true,
+  isActive: true,
+  isVerifiedLandlord: true,
+};
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -47,7 +59,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       const updatedApplication = await db.hostApplication.update({
         where: { id },
         data: { isArchived: isArchiving },
-        include: { user: true }
+        include: { user: { select: SAFE_MODERATION_USER_SELECT } }
       });
       
       await logAdminAction({
@@ -77,18 +89,36 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       );
     }
 
-    // Process the decision
+    // Atomic state-transition guard: only a currently "pending" application may be approved or rejected
     const status = action === 'approve' ? 'approved' : 'rejected';
 
-    const updatedApplication = await db.hostApplication.update({
-      where: { id },
+    const claimed = await db.hostApplication.updateMany({
+      where: { id, status: 'pending' },
       data: {
         status,
         ...(status === 'approved' ? { approvedBy: session.user.id } : { rejectedBy: session.user.id, rejectedReason: reason }),
         updatedAt: new Date(),
       },
-      include: { user: true },
     });
+
+    if (claimed.count === 0) {
+      return NextResponse.json(
+        ApiResponseFormatter.error('Conflict', 'This host application has already been processed or does not exist.'),
+        { status: 409 }
+      );
+    }
+
+    const updatedApplication = await db.hostApplication.findUnique({
+      where: { id },
+      include: { user: { select: SAFE_MODERATION_USER_SELECT } },
+    });
+
+    if (!updatedApplication) {
+      return NextResponse.json(
+        ApiResponseFormatter.error('Not Found', 'Host application not found'),
+        { status: 404 }
+      );
+    }
 
     // If approved, update user role to LANDLORD and mark as verified landlord
     if (status === 'approved') {
@@ -109,6 +139,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
           ...(cInfo?.phoneNumber ? { phoneNumber: cInfo.phoneNumber } : {}),
         },
       });
+      await Promise.all([
+        invalidateUserAuthCache(updatedApplication.userId),
+        invalidateUserRbacCache(updatedApplication.userId),
+      ]);
 
       // Send email notification
       try {

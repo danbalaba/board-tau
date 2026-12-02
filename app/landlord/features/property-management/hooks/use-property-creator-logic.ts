@@ -618,6 +618,7 @@ export function usePropertyCreatorLogic(initialData: any) {
   const [submissionStage, setSubmissionStage] = useState<1 | 2 | 3 | 4>(1);
 
   const queryClient = useQueryClient();
+  const idempotencyKeyRef = useRef<string | null>(null);
 
   const createPropertyMutation = useMutation({
     mutationFn: async (payload: any) => {
@@ -625,9 +626,20 @@ export function usePropertyCreatorLogic(initialData: any) {
       const url = isEdit ? `/api/landlord/properties?id=${initialData.id}` : '/api/landlord/properties';
       const method = isEdit ? 'PUT' : 'POST';
 
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (!isEdit) {
+        if (!idempotencyKeyRef.current) {
+          idempotencyKeyRef.current =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? crypto.randomUUID()
+              : `prop-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        }
+        headers['Idempotency-Key'] = idempotencyKeyRef.current;
+      }
+
       const response = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload),
       });
       const result = await response.json();
@@ -635,6 +647,7 @@ export function usePropertyCreatorLogic(initialData: any) {
       return result;
     },
     onSuccess: async () => {
+      idempotencyKeyRef.current = null;
       isSubmittedRef.current = true;
       setSubmissionStage(4);
       setSubmissionProgress(100);

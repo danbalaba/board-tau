@@ -203,7 +203,12 @@ export function useReservationLogic(initialReservations: ReservationRequest[]) {
     }
   }, [isArchived, toastError]);
 
+  const inFlightArchiveRef = useRef<Set<string>>(new Set());
+  const inFlightUpdateRef = useRef<Set<string>>(new Set());
+
   const handleToggleArchiveRecord = useCallback(async (id: string, currentArchived: boolean) => {
+    if (inFlightArchiveRef.current.has(id)) return;
+    inFlightArchiveRef.current.add(id);
     try {
       const response = await fetch(`/api/landlord/bookings?id=${id}`, {
         method: 'PATCH',
@@ -216,10 +221,15 @@ export function useReservationLogic(initialReservations: ReservationRequest[]) {
       }
     } catch (error) {
       toastError({ title: 'ERROR', description: "An unexpected error occurred." });
+    } finally {
+      inFlightArchiveRef.current.delete(id);
     }
   }, [router, success, toastError]);
 
   const handleUpdateStatus = useCallback(async (bookingId: string, status: string, reason?: string) => {
+    if (inFlightUpdateRef.current.has(bookingId)) return;
+    inFlightUpdateRef.current.add(bookingId);
+
     const targetReservation = reservations.find(r => r.id === bookingId);
     if (status === 'CHECKED_IN' && targetReservation) {
       setCheckInLoaderReservation(targetReservation);
@@ -254,6 +264,7 @@ export function useReservationLogic(initialReservations: ReservationRequest[]) {
       setCheckInLoaderReservation(null);
       setCancelLoaderReservation(null);
     } finally {
+      inFlightUpdateRef.current.delete(bookingId);
       setUpdatingId(null);
     }
   }, [reservations, router, queryClient, success, toastError]);

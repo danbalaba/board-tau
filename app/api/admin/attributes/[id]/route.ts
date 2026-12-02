@@ -6,6 +6,18 @@ import { authOptions } from "@/lib/auth";
 
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
+      return NextResponse.json({ success: false, message: "Unauthorized" }, { status: 401 });
+    }
+    if (session.user.role !== "SUPER_ADMIN") {
+      const { hasPermission } = await import("@/lib/rbac");
+      const permitted = await hasPermission(session.user.id, "CONFIGURE_SYSTEM");
+      if (!permitted) {
+        return NextResponse.json({ success: false, message: "Forbidden: Missing CONFIGURE_SYSTEM permission" }, { status: 403 });
+      }
+    }
+
     const resolvedParams = await params;
     const { id } = resolvedParams;
 
@@ -68,37 +80,27 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
 
     // Audit Logging
     try {
-      const session = await getServerSession(authOptions);
-      let adminId = session?.user?.id;
-      if (!adminId) {
-        const adminUser = await db.user.findFirst({
-          where: { role: { in: ["SUPER_ADMIN", "ADMIN"] } },
-          select: { id: true },
-        });
-        adminId = adminUser?.id;
+      const adminId = session.user.id;
+      let action = "UPDATE";
+      if (isActive !== undefined && Object.keys(body).length <= 2) {
+        action = isActive ? "PUBLISH" : "UNPUBLISH";
       }
-      if (adminId) {
-        let action = "UPDATE";
-        if (isActive !== undefined && Object.keys(body).length <= 2) {
-          action = isActive ? "PUBLISH" : "UNPUBLISH";
-        }
-        await db.adminActivityLog.create({
-          data: {
-            adminId,
-            action,
-            entityType: "DynamicAttribute",
-            entityId: attribute.id,
-            details: JSON.stringify({
-              name: attribute.name,
-              type: attribute.type,
-              subGroupKey: attribute.subGroupKey,
-              isActive: attribute.isActive,
-              isUniversal: attribute.isUniversal,
-              propertyTypeNames: finalIsUniversal ? [] : propertyTypeNames || [],
-            }),
-          },
-        });
-      }
+      await db.adminActivityLog.create({
+        data: {
+          adminId,
+          action,
+          entityType: "DynamicAttribute",
+          entityId: attribute.id,
+          details: JSON.stringify({
+            name: attribute.name,
+            type: attribute.type,
+            subGroupKey: attribute.subGroupKey,
+            isActive: attribute.isActive,
+            isUniversal: attribute.isUniversal,
+            propertyTypeNames: finalIsUniversal ? [] : propertyTypeNames || [],
+          }),
+        },
+      });
     } catch (logErr) {
       console.error("Audit log creation error in PUT /api/admin/attributes/[id]:", logErr);
     }
@@ -121,6 +123,18 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
+      return NextResponse.json({ success: false, message: "Unauthorized" }, { status: 401 });
+    }
+    if (session.user.role !== "SUPER_ADMIN") {
+      const { hasPermission } = await import("@/lib/rbac");
+      const permitted = await hasPermission(session.user.id, "CONFIGURE_SYSTEM");
+      if (!permitted) {
+        return NextResponse.json({ success: false, message: "Forbidden: Missing CONFIGURE_SYSTEM permission" }, { status: 403 });
+      }
+    }
+
     const resolvedParams = await params;
     const { id } = resolvedParams;
 
@@ -132,30 +146,19 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
 
     // Audit Logging
     try {
-      const session = await getServerSession(authOptions);
-      let adminId = session?.user?.id;
-      if (!adminId) {
-        const adminUser = await db.user.findFirst({
-          where: { role: { in: ["SUPER_ADMIN", "ADMIN"] } },
-          select: { id: true },
-        });
-        adminId = adminUser?.id;
-      }
-      if (adminId) {
-        await db.adminActivityLog.create({
-          data: {
-            adminId,
-            action: "DELETE",
-            entityType: "DynamicAttribute",
-            entityId: id,
-            details: JSON.stringify({
-              name: deletedAttr?.name || id,
-              type: deletedAttr?.type,
-              subGroupKey: deletedAttr?.subGroupKey,
-            }),
-          },
-        });
-      }
+      await db.adminActivityLog.create({
+        data: {
+          adminId: session.user.id,
+          action: "DELETE",
+          entityType: "DynamicAttribute",
+          entityId: id,
+          details: JSON.stringify({
+            name: deletedAttr?.name || id,
+            type: deletedAttr?.type,
+            subGroupKey: deletedAttr?.subGroupKey,
+          }),
+        },
+      });
     } catch (logErr) {
       console.error("Audit log creation error in DELETE /api/admin/attributes/[id]:", logErr);
     }

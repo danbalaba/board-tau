@@ -1,14 +1,17 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 
 export function useInquiryDetailLogic(inquiry: any) {
   const router = useRouter();
   const [isResponding, setIsResponding] = useState(false);
+  const respondingRef = useRef(false);
 
   const handleRespond = async (status: 'APPROVED' | 'REJECTED', message?: string) => {
+    if (respondingRef.current) return;
+    respondingRef.current = true;
     setIsResponding(true);
     const toastId = toast.loading(`Marking inquiry as ${status.toLowerCase()}...`);
     try {
@@ -31,6 +34,7 @@ export function useInquiryDetailLogic(inquiry: any) {
       }
       toast.error('An unexpected error occurred.', { id: toastId });
     } finally {
+      respondingRef.current = false;
       setIsResponding(false);
     }
   };

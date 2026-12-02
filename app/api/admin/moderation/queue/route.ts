@@ -48,10 +48,19 @@ export async function GET(req: NextRequest) {
     const [pendingItems, counts, recentLogs] = await Promise.all([
       // Fetch all pending moderation items from different models
       (async () => {
+        const SAFE_QUEUE_USER_SELECT = {
+          id: true,
+          name: true,
+          email: true,
+          image: true,
+          role: true,
+          phoneNumber: true,
+        } as const;
+
         const [hostApplications, listings, reviews] = await Promise.all([
           db.hostApplication.findMany({
             where: { status: 'pending' },
-            include: { user: true },
+            include: { user: { select: SAFE_QUEUE_USER_SELECT } },
             orderBy: { createdAt: 'desc' },
           }).then((items: any) => items.map((item: any) => ({
             id: item.id,
@@ -65,14 +74,14 @@ export async function GET(req: NextRequest) {
             isArchived: Boolean(item.isArchived || item.isAdminArchived),
             meta: {
               email: item.user?.email,
-              phone: item.user?.phone,
+              phone: item.user?.phoneNumber || item.user?.phone,
               governmentIdType: item.governmentIdType || 'Government ID',
               isArchived: Boolean(item.isArchived || item.isAdminArchived),
             }
           }))),
           db.listing.findMany({
             where: { status: 'PENDING' },
-            include: { user: true, propertyType: true },
+            include: { user: { select: SAFE_QUEUE_USER_SELECT }, propertyType: true },
             orderBy: { createdAt: 'desc' },
           }).then((items: any) => items.map((item: any) => ({
             id: item.id,
@@ -93,7 +102,7 @@ export async function GET(req: NextRequest) {
           }))),
           db.review.findMany({
             where: { status: 'pending' },
-            include: { user: true, listing: true },
+            include: { user: { select: SAFE_QUEUE_USER_SELECT }, listing: true },
             orderBy: { createdAt: 'desc' },
           }).then((items: any) => items.map((item: any) => ({
             id: item.id,

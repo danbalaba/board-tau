@@ -198,24 +198,51 @@ export const respondToInquiry = async (
     throw new Error("Inquiry not found");
   }
 
-  const updatedInquiry = await db.inquiry.update({
-    where: { id: inquiryId },
+  if (inquiry.status !== "PENDING") {
+    throw new Error("This inquiry has already been processed");
+  }
+
+  if (status === "APPROVED" && inquiry.room) {
+    const requiredSlots = (inquiry as any).isSoloBuyout
+      ? inquiry.room.capacity
+      : (inquiry as any).occupantsCount || 1;
+    if (inquiry.room.availableSlots < requiredSlots) {
+      throw new Error("Room no longer has enough available slots for this inquiry");
+    }
+  }
+
+  // Atomic state claim: only ONE concurrent approve/reject call can transition PENDING -> APPROVED/REJECTED
+  const claimed = await db.inquiry.updateMany({
+    where: { id: inquiryId, status: "PENDING" },
     data: {
       status,
+      isApproved: status === "APPROVED",
+      ...(status === "APPROVED" ? { approvedBy: landlord.id, approvedAt: new Date() } : {}),
       rejectionReason: status === "REJECTED" ? message : null,
     } as any,
+  });
+
+  if (claimed.count === 0) {
+    throw new Error("This inquiry has already been processed");
+  }
+
+  const updatedInquiry = await db.inquiry.findUnique({
+    where: { id: inquiryId },
     include: {
       listing: { select: { title: true } }
     }
   }) as any;
 
-  // If approved, dynamically spawn the reservation record!
+  // If approved, dynamically spawn the reservation record exactly once
   if (status === "APPROVED" && inquiry.room) {
     const moveIn = new Date(inquiry.moveInDate);
     const checkOut = new Date(inquiry.checkOutDate);
 
     // Calculate total days for stay reference
-    const durationInDays = Math.ceil((checkOut.getTime() - moveIn.getTime()) / (1000 * 60 * 60 * 24));
+    const durationInDays = Math.max(
+      1,
+      Math.ceil((checkOut.getTime() - moveIn.getTime()) / (1000 * 60 * 60 * 24))
+    );
 
     // Important: Use the fixed reservationFee from the inquiry record!
     const totalPrice = (inquiry as any).reservationFee || 0;
@@ -231,7 +258,7 @@ export const respondToInquiry = async (
         durationInDays,
         totalPrice,
         occupantsCount: (inquiry as any).occupantsCount || 1,
-        isSoloBuyout: (inquiry as any).isSoloBuyout || false,
+        isSoloBuyout: Boolean((inquiry as any).isSoloBuyout),
         status: "PENDING_PAYMENT",
         paymentStatus: "PENDING",
       } as any

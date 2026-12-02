@@ -7,14 +7,14 @@ import { IconUserOff, IconGavel, IconArrowLeft, IconAlertTriangle, IconMail, Ico
 import { ErrorPageMascotPanel } from "@/components/error/ErrorPageMascotPanel";
 import { pusherClient } from "@/lib/pusher-client";
 import toast from "react-hot-toast";
-import { verifyRestrictionToken } from "@/lib/security-tokens";
+import { decodeRestrictionTokenPayload } from "@/lib/security-tokens";
 
 function AccountSuspendedContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const token = searchParams.get("token");
-  const payload = verifyRestrictionToken(token);
+  const payload = decodeRestrictionTokenPayload(token);
   const email = payload?.email || searchParams.get("email");
 
   useEffect(() => {

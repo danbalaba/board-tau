@@ -40,9 +40,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(result);
   } catch (error: any) {
     console.error('API Error:', error);
+    const msg = error?.message || 'An unexpected error occurred. Please try again later.';
+    const isConflict =
+      msg.includes('already have a pending') ||
+      msg.includes('already been approved') ||
+      msg.includes('already being submitted') ||
+      msg.includes('already have a host application');
     return NextResponse.json(
-      { success: false, error: 'An unexpected error occurred. Please try again later.' },
-      { status: 500 }
+      { success: false, error: isConflict ? msg : 'An unexpected error occurred. Please try again later.' },
+      { status: isConflict ? 409 : 500 }
     );
   }
 }
@@ -57,9 +63,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Check if user is admin (for all applications) or regular user (for their application)
-    // IMPORTANT: Roles are stored as uppercase ADMIN in the DB and session
-    if (user.role === 'ADMIN') {
+    if (user.role === 'ADMIN' || user.role === 'SUPER_ADMIN') {
       const canModerate = await hasPermission(user.id, "MODERATE_HOSTS");
       if (!canModerate) {
         return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
@@ -102,7 +106,7 @@ export async function GET(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   try {
     const user = await getCurrentUser();
-    if (!user || user.role !== 'ADMIN') {
+    if (!user || (user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN')) {
       return NextResponse.json(
         { success: false, error: 'Unauthorized: Only admins can update application status' },
         { status: 401 }

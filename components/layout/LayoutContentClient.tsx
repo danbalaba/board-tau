@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, Suspense } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
+import { useSession } from 'next-auth/react';
 import Navbar from '@/components/navbar';
 import Footer from '@/components/layout/Footer';
 import AuthErrorHandler from '@/components/auth/AuthErrorHandler';
@@ -19,8 +20,13 @@ interface LayoutContentClientProps {
   user?: (User & { id: string; role?: string });
 }
 
-const LayoutContentClient: React.FC<LayoutContentClientProps> = ({ children, user }) => {
+const LayoutContentClient: React.FC<LayoutContentClientProps> = ({ children, user: userProp }) => {
   const pathname = (typeof usePathname === 'function' ? usePathname() : "") || "";
+  const router = typeof useRouter === 'function' ? useRouter() : null;
+  const sessionHook = useSession();
+  const sessionUser = sessionHook?.data?.user as (User & { id: string; role?: string }) | undefined;
+  const sessionStatus = sessionHook?.status;
+  const user = userProp ?? sessionUser;
   const { isLoggingOut } = useLoadingStore();
   const isAdmin = pathname.startsWith('/admin');
   const isLandlord = pathname.startsWith('/landlord');
@@ -32,6 +38,17 @@ const LayoutContentClient: React.FC<LayoutContentClientProps> = ({ children, use
   const isBecomeAHost = pathname.startsWith('/become-a-host');
   const isAuthErrorPage = ['/auth/locked', '/auth/suspended', '/auth/banned', '/blocked'].includes(pathname);
   const isInternalRole = user?.role === 'LANDLORD' || user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN' || user?.role === 'landlord' || user?.role === 'admin';
+
+  // Client-side home redirect for internal roles so '/' remains off middleware and 100% Edge ISR-cached
+  useEffect(() => {
+    if (!isHomePage || sessionStatus !== 'authenticated' || !user?.role || !router) return;
+    const roleUpper = user.role.toUpperCase();
+    if (roleUpper === 'ADMIN' || roleUpper === 'SUPER_ADMIN') {
+      router.replace('/admin');
+    } else if (roleUpper === 'LANDLORD') {
+      router.replace('/landlord');
+    }
+  }, [isHomePage, sessionStatus, user?.role, router]);
   
   useEffect(() => {
     // Force scroll to top on every navigation

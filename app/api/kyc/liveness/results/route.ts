@@ -2,24 +2,37 @@ import { NextResponse } from 'next/server';
 import { RekognitionClient, GetFaceLivenessSessionResultsCommand } from '@aws-sdk/client-rekognition';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
+import { cache } from '@/lib/redis';
 
 export async function POST(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user && process.env.NODE_ENV !== 'test') {
+    if (!session?.user?.id && process.env.NODE_ENV !== 'test') {
       return NextResponse.json(
         { error: 'Unauthorized. Please sign in.' },
         { status: 401 }
       );
     }
 
+    const userId = session?.user?.id || 'test-user';
     const { sessionId } = await req.json();
 
-    if (!sessionId) {
+    if (!sessionId || typeof sessionId !== 'string') {
       return NextResponse.json(
         { error: 'Missing required sessionId parameter.' },
         { status: 400 }
       );
+    }
+
+    // Enforce user-bound ownership of the AWS Liveness sessionId to prevent cross-user IDOR
+    if (process.env.NODE_ENV !== 'test') {
+      const ownerId = (await cache.get(`kyc:liveness:owner:${sessionId}`)) as string | null;
+      if (!ownerId || ownerId !== userId) {
+        return NextResponse.json(
+          { error: 'Forbidden: Invalid or expired liveness session.' },
+          { status: 403 }
+        );
+      }
     }
 
     const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
@@ -28,7 +41,7 @@ export async function POST(req: Request) {
 
     if (!accessKeyId || !secretAccessKey) {
       return NextResponse.json(
-        { error: 'AWS Rekognition credentials not configured in environment variables.' },
+        { error: 'Identity verification service is currently unavailable.' },
         { status: 400 }
       );
     }
@@ -78,7 +91,7 @@ export async function POST(req: Request) {
     const msg = error instanceof Error ? error.message : String(error);
     console.error('[AWS Liveness Results Error]:', msg);
     return NextResponse.json(
-      { error: 'Failed to retrieve liveness session results', details: msg },
+      { error: 'Failed to retrieve liveness session results.' },
       { status: 500 }
     );
   }

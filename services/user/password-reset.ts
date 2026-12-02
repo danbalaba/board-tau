@@ -8,6 +8,7 @@ import {
   resetPasswordSchema 
 } from "@/lib/validations/auth";
 import { sendPasswordResetEmail, sendOAuthReminderEmail } from "@/services/email/notifications";
+import { invalidateUserAuthCache } from "@/lib/auth";
 import { headers } from "next/headers";
 import { UAParser } from "ua-parser-js";
 
@@ -214,6 +215,7 @@ export const resetPassword = async (token: string, password: string) => {
         where: { email: resetToken.email, expiresAt: { lt: new Date() } }
       })
     ]);
+    await invalidateUserAuthCache(user.id);
 
     return { success: true };
   } catch (error: any) {

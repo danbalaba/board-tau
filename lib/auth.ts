@@ -1,13 +1,79 @@
-import bcrypt from 'bcryptjs'
+import bcrypt from 'bcryptjs';
 import { AuthOptions } from "next-auth";
 import { PrismaAdapter } from "@next-auth/prisma-adapter";
 import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
 import FacebookProvider from "next-auth/providers/facebook";
 import { db } from "./db";
+import { cache } from "./redis";
 import { validateEmail, validatePassword, sanitizeInput } from "./validators";
 import { triggerLoginSecurityAlert } from "@/services/auth-security";
 import { getPostHogClient } from "@/lib/posthog-server";
+
+const USER_AUTH_CACHE_TTL_SECONDS = 60;
+const AUTH_RECHECK_INTERVAL_MS = 60 * 1000;
+
+interface CachedAuthUser {
+  securityVersion: number;
+  role: string;
+  isVerifiedLandlord: boolean;
+  isActive: boolean;
+  isPermanentlyBanned: boolean;
+  name: string | null;
+  image: string | null;
+}
+
+export async function invalidateUserAuthCache(userId: string): Promise<void> {
+  if (!userId) return;
+  try {
+    await cache.del(`user:auth:${userId}`);
+  } catch (err) {
+    console.warn(`[AuthCache] Failed to invalidate auth cache for ${userId}:`, err);
+  }
+}
+
+async function getCachedAuthUser(userId: string): Promise<CachedAuthUser | null> {
+  const cacheKey = `user:auth:${userId}`;
+  try {
+    const cached = (await cache.get(cacheKey)) as CachedAuthUser | null;
+    if (cached) return cached;
+  } catch {
+    // Fallback to DB on Redis miss/error
+  }
+
+  const dbUser = await db.user.findUnique({
+    where: { id: userId },
+    select: {
+      securityVersion: true,
+      role: true,
+      isVerifiedLandlord: true,
+      isActive: true,
+      isPermanentlyBanned: true,
+      name: true,
+      image: true,
+    },
+  });
+
+  if (!dbUser) return null;
+
+  const normalized: CachedAuthUser = {
+    securityVersion: dbUser.securityVersion ?? 1,
+    role: dbUser.role,
+    isVerifiedLandlord: Boolean(dbUser.isVerifiedLandlord),
+    isActive: dbUser.isActive !== false,
+    isPermanentlyBanned: Boolean(dbUser.isPermanentlyBanned),
+    name: dbUser.name ?? null,
+    image: dbUser.image ?? null,
+  };
+
+  try {
+    await cache.set(cacheKey, normalized, USER_AUTH_CACHE_TTL_SECONDS);
+  } catch {
+    // Non-fatal
+  }
+
+  return normalized;
+}
 
 export const authOptions: AuthOptions = {
   adapter: PrismaAdapter(db),
@@ -15,20 +81,20 @@ export const authOptions: AuthOptions = {
     FacebookProvider({
       clientId: process.env.FACEBOOK_CLIENT_ID as string,
       clientSecret: process.env.FACEBOOK_CLIENT_SECRET as string,
-      allowDangerousEmailAccountLinking: true,
+      allowDangerousEmailAccountLinking: false,
       profile(profile) {
         return {
           id: profile.id,
           name: profile.name,
           email: profile.email || `${profile.id}@facebook.com`,
-          image: profile.picture.data.url,
+          image: profile.picture?.data?.url,
         };
       },
     }),
     GoogleProvider({
       clientId: process.env.GOOGLE_CLIENT_ID as string,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET as string,
-      allowDangerousEmailAccountLinking: true,
+      allowDangerousEmailAccountLinking: false,
       profile(profile) {
         return {
           id: profile.sub,
@@ -49,11 +115,9 @@ export const authOptions: AuthOptions = {
       },
 
       async authorize(credentials) {
-        // Sanitize inputs to prevent XSS
         const sanitizedEmail = sanitizeInput(credentials?.email || "");
         const sanitizedPassword = credentials?.password || "";
 
-        // Validate inputs
         const emailError = validateEmail(sanitizedEmail);
         const passwordError = validatePassword(sanitizedPassword);
 
@@ -98,7 +162,7 @@ export const authOptions: AuthOptions = {
         if (!user.password) throw new Error("Invalid credentials");
 
         // 4. Skip email verification for admin users
-        if (!user.emailVerified && user.role !== "ADMIN") {
+        if (!user.emailVerified && user.role !== "ADMIN" && user.role !== "SUPER_ADMIN") {
           throw new Error("Email not verified. Please verify your email first.");
         }
 
@@ -108,33 +172,31 @@ export const authOptions: AuthOptions = {
         );
 
         if (!isCorrectPassword) {
-          // Increment failed attempts
           const newAttempts = (user.failedLoginAttempts || 0) + 1;
           let lockoutUntil = null;
-          
+
           if (newAttempts >= 5) {
-            // lockoutUntil = new Date(Date.now() + 15 * 60 * 1000); // 15 minute lockout (Production)
-            lockoutUntil = new Date(Date.now() + 60 * 1000); // 60 second lockout (Demo)
+            lockoutUntil = new Date(Date.now() + 15 * 60 * 1000); // 15-minute brute-force lockout
           }
 
           await db.user.update({
             where: { id: user.id },
-            data: { 
+            data: {
               failedLoginAttempts: newAttempts,
-              loginLockoutUntil: lockoutUntil
-            }
+              loginLockoutUntil: lockoutUntil,
+            },
           });
 
           throw new Error("Invalid credentials");
         }
 
-        // 4. Success - Reset failed attempts
+        // 5. Success - Reset failed attempts
         await db.user.update({
           where: { id: user.id },
-          data: { 
+          data: {
             failedLoginAttempts: 0,
-            loginLockoutUntil: null
-          }
+            loginLockoutUntil: null,
+          },
         });
 
         return user;
@@ -142,7 +204,7 @@ export const authOptions: AuthOptions = {
     }),
   ],
   callbacks: {
-    async signIn({ user, account, profile }) {
+    async signIn({ user, account }) {
       // 0. Check for permanent OTP lock for ALL providers (Credentials, Google, Facebook)
       if (user.email) {
         const otpLock = await db.emailOTP.findFirst({
@@ -153,24 +215,20 @@ export const authOptions: AuthOptions = {
         });
 
         if (otpLock) {
-          console.log(`🔐 Blocked sign-in attempt for locked email: ${user.email}`);
-          // Pass the email in the error message for the frontend to handle redirect
           throw new Error(`AccountLocked:${user.email}`);
         }
       }
 
-      // Check for login lockout during OAuth as well
+      // Check for login lockout / ban / suspension during OAuth as well
       if (user.email) {
         const dbUser = await db.user.findUnique({
           where: { email: user.email },
-          select: { loginLockoutUntil: true, isActive: true, isPermanentlyBanned: true }
+          select: { loginLockoutUntil: true, isActive: true, isPermanentlyBanned: true },
         });
-        
+
         if (dbUser?.loginLockoutUntil && dbUser.loginLockoutUntil > new Date()) {
           throw new Error(`AccountLocked:${user.email}`);
         }
-        
-        // Strike System / Admin Suspension Check for OAuth
         if (dbUser?.isPermanentlyBanned) {
           throw new Error(`AccountBanned:${user.email}`);
         }
@@ -179,76 +237,69 @@ export const authOptions: AuthOptions = {
         }
       }
 
-      // Trigger New Login Email Notification
+      // Trigger New Login Email Notification (background)
       if (user.email) {
-        // Run in background
-        triggerLoginSecurityAlert({
-          email: user.email,
-          name: user.name,
-        });
+        Promise.resolve(
+          triggerLoginSecurityAlert({
+            email: user.email,
+            name: user.name,
+          })
+        ).catch((err) => console.error("[Auth] Failed login security alert:", err));
       }
 
-      // Update last login timestamp for every sign in event
-      // Only attempt update if we have a valid MongoDB ObjectID (24 chars)
-      if (user.id && user.id.length === 24) {
+      // Update last login timestamp for valid MongoDB ObjectId
+      if (user.id && /^[0-9a-fA-F]{24}$/.test(user.id)) {
         try {
           await db.user.update({
             where: { id: user.id },
-            data: { lastLogin: new Date() }
+            data: { lastLogin: new Date() },
           });
-          console.log(`🔐 lastLogin updated for user: ${user.id}`);
         } catch (error) {
-          console.error("🔐 Failed to update lastLogin:", error);
+          console.error("Failed to update lastLogin:", error);
         }
-      } else {
-        console.log("🔐 Skipping lastLogin update - user.id is not a valid database ID yet");
       }
 
-      console.log("🔐 signIn callback - user:", user);
-      console.log("🔐 signIn callback - account:", account);
-      console.log("🔐 signIn callback - profile:", profile);
+      let allowSignIn = true;
 
-      // For Google and Facebook OAuth
+      // For Google and Facebook OAuth — only mark emailVerified if this OAuth account is already linked
       if (user.email && (account?.provider === "google" || account?.provider === "facebook")) {
-        // Get existing user by email
         const existingUser = await db.user.findUnique({
-          where: { email: user.email }
+          where: { email: user.email },
+          select: {
+            id: true,
+            emailVerified: true,
+            accounts: {
+              where: { provider: account.provider },
+              select: { id: true },
+              take: 1,
+            },
+          },
         });
 
-        if (existingUser) {
-          console.log("🔐 Existing user found:", existingUser.id);
-          
-          // Ensure emailVerified is set for OAuth users
-          if (!existingUser.emailVerified) {
-            console.log("🔐 Updating emailVerified for existing user");
-            await db.user.update({
-              where: { id: existingUser.id },
-              data: { emailVerified: new Date() } as any
-            });
-          }
-
-          console.log("🔐 Existing user sign in successful (Native linking handles the rest)");
-          return true;
+        if (existingUser && !existingUser.emailVerified && existingUser.accounts.length > 0) {
+          await db.user.update({
+            where: { id: existingUser.id },
+            data: { emailVerified: new Date() } as any,
+          });
         }
-
-        console.log("🔐 New user - Prisma adapter will create user and account");
-        // We'll update emailVerified after user creation
-        return true;
       }
 
-      // For credentials, require email verification
+      // For credentials, require email verification (except ADMIN / SUPER_ADMIN)
       if (account?.provider === "credentials" && user.email) {
         const userFromDb = await db.user.findUnique({
-          where: { email: user.email }
+          where: { email: user.email },
+          select: { emailVerified: true, role: true },
         });
-        const isEmailVerified = !!userFromDb?.emailVerified;
-        console.log("🔐 Credentials sign in - email verified:", isEmailVerified);
-        return isEmailVerified;
+        if (userFromDb?.role !== "ADMIN" && userFromDb?.role !== "SUPER_ADMIN") {
+          allowSignIn = !!userFromDb?.emailVerified;
+        }
       }
 
-      console.log("🔐 Default sign in return true");
+      if (!allowSignIn) {
+        return false;
+      }
 
-      // Capture sign-in event server-side (fire-and-forget)
+      // Capture sign-in event server-side
       if (user.id) {
         try {
           const posthog = getPostHogClient();
@@ -271,12 +322,10 @@ export const authOptions: AuthOptions = {
     },
 
     async session({ token, session }) {
-      // 🔐 If token is marked as invalid (security mismatch), return an empty session
-      // This prevents CLIENT_FETCH_ERROR while still signaling no session
       if ((token as any).isInvalid) {
         return {
           ...session,
-          user: null
+          user: null,
         } as any;
       }
 
@@ -294,7 +343,7 @@ export const authOptions: AuthOptions = {
       return session;
     },
 
-    async jwt({ token, user, account }) {
+    async jwt({ token, user, account, trigger }) {
       if (user) {
         return {
           ...token,
@@ -304,40 +353,42 @@ export const authOptions: AuthOptions = {
           isVerifiedLandlord: (user as any).isVerifiedLandlord || false,
           image: user.image,
           securityVersion: (user as any).securityVersion || 1,
+          authCheckedAt: Date.now(),
         } as any;
       }
 
-      // 🔐 SECURITY CHECK: Verify securityVersion and active status against DB on every refresh
+      // Security check: verify securityVersion and active/banned status via 60s Redis cache
+      // (instantly evicted on password changes, role changes, or bans via invalidateUserAuthCache)
       if (token.id) {
-        try {
-          const dbUser = await db.user.findUnique({
-            where: { id: token.id as string },
-            select: { securityVersion: true, role: true, isVerifiedLandlord: true, isActive: true, isPermanentlyBanned: true }
-          });
+        const lastChecked = Number((token as any).authCheckedAt || 0);
+        const shouldRefresh =
+          trigger === "update" || Date.now() - lastChecked >= AUTH_RECHECK_INTERVAL_MS;
 
-          if (!dbUser) return null as any;
+        if (shouldRefresh || !(token as any).authCheckedAt) {
+          try {
+            const dbUser = await getCachedAuthUser(token.id as string);
 
-          // If DB version is higher than token version, user changed password or security was reset
-          if (dbUser.securityVersion !== (token as any).securityVersion) {
-            console.log(`🔐 Global Logout: securityVersion mismatch for user ${token.id}`);
-            // Return an object that triggers logout in the session callback
-            return { isInvalid: true } as any;
+            if (!dbUser) return { isInvalid: true } as any;
+
+            if (dbUser.securityVersion !== ((token as any).securityVersion ?? 1)) {
+              return { isInvalid: true } as any;
+            }
+
+            if (dbUser.isActive === false || dbUser.isPermanentlyBanned === true) {
+              return { isInvalid: true } as any;
+            }
+
+            token.role = dbUser.role;
+            token.isVerifiedLandlord = dbUser.isVerifiedLandlord;
+            if (dbUser.name !== null) token.name = dbUser.name;
+            if (dbUser.image !== null) (token as any).image = dbUser.image;
+            (token as any).authCheckedAt = Date.now();
+          } catch (error) {
+            console.error("Error verifying securityVersion:", error);
           }
-          
-          // 🔐 STRIKE SYSTEM / OTP BRUTE FORCE: Global Session Invalidation
-          if (dbUser.isActive === false || dbUser.isPermanentlyBanned === true) {
-            console.log(`🔐 Global Logout: Account suspended or banned for user ${token.id}`);
-            return { isInvalid: true } as any;
-          }
-
-          token.role = dbUser.role;
-          token.isVerifiedLandlord = dbUser.isVerifiedLandlord || false;
-        } catch (error) {
-          console.error("🔐 Error verifying securityVersion:", error);
         }
       }
 
-      // For OAuth providers, ensure emailVerified is set
       if ((account?.provider === "google" || account?.provider === "facebook") && !token.emailVerified) {
         (token as any).emailVerified = new Date();
       }

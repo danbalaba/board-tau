@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useReviewsModeration, useModerationDecision, useModerationDelete } from '@/app/admin/hooks/use-moderation';
 import { toast } from '@/app/admin/components/ui/sonner';
@@ -122,7 +122,13 @@ export function useReviewsModerationLogic(initialIsArchived: boolean = false, ra
     });
   };
 
+  const inFlightRef = useRef<Set<string>>(new Set());
+
   const handleDecision = (id: string, action: 'approve' | 'reject' | 'archive' | 'unarchive', reason?: string) => {
+    const key = `decide:${id}`;
+    if (inFlightRef.current.has(key) || isDeciding) return;
+    inFlightRef.current.add(key);
+
     const reviewTitle = itemToArchive?.id === id 
       ? (itemToArchive.listing?.title || itemToArchive.user?.name) 
       : selectedReview?.id === id 
@@ -155,6 +161,9 @@ export function useReviewsModerationLogic(initialIsArchived: boolean = false, ra
         toast.error('Action Failed', {
           description: err.message || 'Database operation failed.'
         });
+      },
+      onSettled: () => {
+        inFlightRef.current.delete(key);
       }
     });
   };
@@ -179,6 +188,9 @@ export function useReviewsModerationLogic(initialIsArchived: boolean = false, ra
 
   const handleConfirmDelete = () => {
     if (!itemToDelete) return;
+    const key = `delete:${itemToDelete.id}`;
+    if (inFlightRef.current.has(key) || isDeleting) return;
+    inFlightRef.current.add(key);
     doDelete({ id: itemToDelete.id, entityType: 'review' }, {
       onSuccess: () => {
         toast.success('Feedback permanently deleted.');
@@ -186,6 +198,9 @@ export function useReviewsModerationLogic(initialIsArchived: boolean = false, ra
       },
       onError: (err: any) => {
         toast.error(`Delete Failed: ${err.message}`);
+      },
+      onSettled: () => {
+        inFlightRef.current.delete(key);
       }
     });
   };

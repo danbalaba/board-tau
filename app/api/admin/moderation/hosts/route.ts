@@ -140,6 +140,10 @@ export async function PATCH(req: NextRequest) {
     if (!session || (session.user?.role !== 'ADMIN' && session.user?.role !== 'SUPER_ADMIN')) {
       return NextResponse.json(ApiResponseFormatter.error('Unauthorized'), { status: 401 });
     }
+    const { hasPermission } = await import('@/lib/rbac');
+    if (!(await hasPermission(session.user.id, 'MODERATE_HOSTS'))) {
+      return NextResponse.json(ApiResponseFormatter.error('Forbidden', 'Missing permission MODERATE_HOSTS'), { status: 403 });
+    }
 
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
@@ -165,8 +169,11 @@ export async function PATCH(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session || (session.user?.role !== 'ADMIN' && session.user?.role !== 'SUPER_ADMIN')) {
-      return NextResponse.json(ApiResponseFormatter.error('Unauthorized'), { status: 401 });
+    if (!session || session.user?.role !== 'SUPER_ADMIN') {
+      return NextResponse.json(
+        ApiResponseFormatter.error('Forbidden', 'Super Admin access is required to permanently purge host applications'),
+        { status: session ? 403 : 401 }
+      );
     }
 
     const { searchParams } = new URL(req.url);

@@ -1,5 +1,3 @@
-"use server";
-
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/services/user";
 import { revalidatePath } from "next/cache";

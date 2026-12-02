@@ -13,12 +13,6 @@ export interface AdminTip {
 const SUPER_ADMIN_TIPS: Record<string, AdminTip[]> = {
   dashboard: [
     {
-      speech: "Verify cold backups every Sunday to guarantee disaster recovery readiness across all database nodes.",
-      asset: "/assets/mascot/kerby-500-mechanic.png",
-      pose: "studying",
-      badge: "Disaster Recovery",
-    },
-    {
       speech: "Check audit logs weekly for privilege escalations or unauthorized off-hours administrator logins.",
       asset: "/assets/mascot/kerby-admin-audit-specs.png",
       pose: "studying",
@@ -139,12 +133,6 @@ const SUPER_ADMIN_TIPS: Record<string, AdminTip[]> = {
       asset: "/assets/mascot/kerby-editor-rules.png",
       pose: "pointing",
       badge: "Taxonomy Control",
-    },
-    {
-      speech: "Automated database backup snapshots run every 24 hours. Verify cloud storage quota limits.",
-      asset: "/assets/mascot/kerby-admin-compliance-check.png",
-      pose: "studying",
-      badge: "Backup Storage",
     },
   ],
   default: [

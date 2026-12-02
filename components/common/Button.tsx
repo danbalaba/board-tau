@@ -23,6 +23,7 @@ const Button: React.FC<ButtonProps> = ({
   isLoading = false,
   variant = "primary",
   type = "button",
+  disabled = false,
   ...props
 }) => {
   return (
@@ -43,8 +44,8 @@ const Button: React.FC<ButtonProps> = ({
           : "bg-primary dark:bg-primary border-primary dark:border-primary text-white hover:bg-primary-hover dark:hover:bg-primary-hover shadow-soft",
         className
       )}
-      disabled={isLoading || props.disabled}
       {...props}
+      disabled={isLoading || disabled}
     >
       {isLoading ? (
         <div className="flex items-center justify-center">

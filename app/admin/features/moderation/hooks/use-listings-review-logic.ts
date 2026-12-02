@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useListingsReview, useModerationDecision, useModerationDelete } from '@/app/admin/hooks/use-moderation';
 import { toast } from '@/app/admin/components/ui/sonner';
@@ -148,7 +148,13 @@ export function useListingsReviewLogic(initialIsArchived: boolean = false, range
     });
   };
 
+  const inFlightRef = useRef<Set<string>>(new Set());
+
   const handleDecision = (id: string, action: 'approve' | 'reject' | 'archive' | 'unarchive', reason?: string) => {
+    const key = `decide:${id}`;
+    if (inFlightRef.current.has(key) || isDeciding) return;
+    inFlightRef.current.add(key);
+
     const listingTitle = itemToArchive?.id === id ? itemToArchive?.title : selectedListing?.id === id ? selectedListing?.title || selectedListing?.name : null;
     const nameStr = listingTitle ? `"${listingTitle}"` : 'Listing';
 
@@ -190,6 +196,9 @@ export function useListingsReviewLogic(initialIsArchived: boolean = false, range
         toast.error('Action Failed', {
           description: err.message || 'Database operation failed.'
         });
+      },
+      onSettled: () => {
+        inFlightRef.current.delete(key);
       }
     });
   };
@@ -219,6 +228,9 @@ export function useListingsReviewLogic(initialIsArchived: boolean = false, range
 
   const handleConfirmDelete = () => {
     if (!itemToDelete) return;
+    const key = `delete:${itemToDelete.id}`;
+    if (inFlightRef.current.has(key) || isDeleting) return;
+    inFlightRef.current.add(key);
     doDelete({ id: itemToDelete.id, entityType: 'listing' }, {
       onSuccess: () => {
         toast.success('Listing permanently deleted.');
@@ -226,6 +238,9 @@ export function useListingsReviewLogic(initialIsArchived: boolean = false, range
       },
       onError: (err: any) => {
         toast.error(`Delete Failed: ${err.message}`);
+      },
+      onSettled: () => {
+        inFlightRef.current.delete(key);
       }
     });
   };

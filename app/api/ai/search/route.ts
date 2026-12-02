@@ -14,7 +14,7 @@ import {
 const ratelimit = new Ratelimit({
   redis: redis,
   limiter: Ratelimit.slidingWindow(60, "1 m"),
-  analytics: true,
+  analytics: false,
 });
 
 // Flexible Zod Schema supporting dynamic Super Admin taxonomy & location proximity
@@ -126,6 +126,25 @@ function extractFallbackParams(
 export async function POST(request: Request) {
   let query = "";
   try {
+    if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
+      const xff = request.headers.get("x-forwarded-for");
+      const ip =
+        request.headers.get("x-real-ip") ||
+        (xff ? xff.split(",").map((s) => s.trim()).filter(Boolean).pop() : null) ||
+        "127.0.0.1";
+      try {
+        const { success } = await ratelimit.limit(`ai_search_${ip}`);
+        if (!success) {
+          return NextResponse.json(
+            { error: "Too many AI search requests. Please wait a moment." },
+            { status: 429 }
+          );
+        }
+      } catch {
+        // Fail-open if Redis unreachable
+      }
+    }
+
     const body = await request.json();
     query = body.query;
 

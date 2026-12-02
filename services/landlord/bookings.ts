@@ -176,73 +176,107 @@ export const updateBookingStatus = async (
   }
 
   const previousStatus = booking.status;
-  const occupantCount = (booking as any).occupantsCount || 1;
 
-  // 1. Determine if we need to update room slots
-  // Subtraction now happens strictly at the Payment phase (RESERVED) in Stripe/Paymongo webhooks.
-  const isOccupyingStatus = (s: string) => s === "RESERVED" || s === "CHECKED_IN";
-  const wasPreviouslyOccupying = isOccupyingStatus(previousStatus);
-  const isNowOccupying = isOccupyingStatus(status);
+  // Enforce explicit valid state transitions (prevents replaying terminal states or double-toggling slots)
+  const ALLOWED_TRANSITIONS: Record<string, string[]> = {
+    PENDING_PAYMENT: ["RESERVED", "CANCELLED"],
+    RESERVED: ["CHECKED_IN", "CANCELLED"],
+    CHECKED_IN: ["COMPLETED", "CANCELLED"],
+    COMPLETED: [],
+    CANCELLED: [],
+    EXPIRED: [],
+  };
 
-  // Perform slot updates ONLY if the "occupancy" state has changed to avoid double-counting
-  if (!isNowOccupying && wasPreviouslyOccupying) {
-    // RELEASE SLOT: Increment available slots (Cancellation or Completion)
-    await db.room.update({
-      where: { id: booking.roomId },
-      data: {
-        availableSlots: { increment: occupantCount },
-        status: "AVAILABLE"
-      }
-    });
-  } else if (isNowOccupying && !wasPreviouslyOccupying) {
-    // LOCK SLOT: Decrement available slots (Manual Approval or Direct Check-in)
-    
-    // CRITICAL: Fetch count from Inquiry to ensure source-of-truth accuracy
-    let finalOccupantCount = occupantCount;
-    if (booking.inquiryId) {
-      const sourceInquiry = await db.inquiry.findUnique({
-        where: { id: booking.inquiryId },
-        select: { occupantsCount: true }
-      });
-      if (sourceInquiry) finalOccupantCount = sourceInquiry.occupantsCount;
-    }
-
-    // 2. HARD FLOOR: Fetch current slots to ensure we don't go negative
-    const currentRoom = await db.room.findUnique({
-      where: { id: booking.roomId },
-      select: { availableSlots: true }
-    });
-
-    const currentSlots = currentRoom?.availableSlots || 0;
-    const finalSubtraction = Math.min(currentSlots, finalOccupantCount);
-
-    const updatedRoom = await db.room.update({
-      where: { id: booking.roomId },
-      data: {
-        availableSlots: { decrement: finalSubtraction }
-      }
-    });
-
-    // Update room status if it's now full
-    if (updatedRoom.availableSlots <= 0) {
-      await db.room.update({
-        where: { id: booking.roomId },
-        data: { status: "FULL" }
-      });
-    }
+  if (previousStatus === status) {
+    throw new Error(`Booking is already ${status.replace("_", " ").toLowerCase()}`);
+  }
+  if (!ALLOWED_TRANSITIONS[previousStatus]?.includes(status)) {
+    throw new Error(`Invalid status transition from ${previousStatus} to ${status}`);
   }
 
-  const updatedBooking = await db.reservation.update({
-    where: { id: bookingId },
+  // ATOMIC CLAIM FIRST: only ONE concurrent status update can win the transition from previousStatus -> status
+  const claimed = await db.reservation.updateMany({
+    where: {
+      id: bookingId,
+      status: previousStatus,
+    },
     data: {
       status,
       ...(status === "CANCELLED" && reason ? { cancellationReason: reason } : {}),
     },
+  });
+
+  if (claimed.count === 0) {
+    throw new Error("Booking status was already updated by another request");
+  }
+
+  // Now safely update room slots exactly once for the winning transition
+  const currentRoom = await db.room.findUnique({
+    where: { id: booking.roomId },
+    select: { availableSlots: true, capacity: true },
+  });
+
+  let baseOccupants = (booking as any).occupantsCount || 1;
+  if (booking.inquiryId) {
+    const sourceInquiry = await db.inquiry.findUnique({
+      where: { id: booking.inquiryId },
+      select: { occupantsCount: true, isSoloBuyout: true },
+    });
+    if (sourceInquiry?.occupantsCount) baseOccupants = sourceInquiry.occupantsCount;
+  }
+
+  const isSoloBuyout = Boolean((booking as any).isSoloBuyout);
+  const slotDelta = isSoloBuyout ? currentRoom?.capacity || baseOccupants : baseOccupants;
+
+  const isOccupyingStatus = (s: string) => s === "RESERVED" || s === "CHECKED_IN";
+  const wasPreviouslyOccupying = isOccupyingStatus(previousStatus);
+  const isNowOccupying = isOccupyingStatus(status);
+
+  if (currentRoom) {
+    if (!isNowOccupying && wasPreviouslyOccupying) {
+      // RELEASE SLOT capped at room.capacity
+      const cappedSlots = Math.min(currentRoom.capacity, currentRoom.availableSlots + slotDelta);
+      await db.room.update({
+        where: { id: booking.roomId },
+        data: {
+          availableSlots: cappedSlots,
+          status: cappedSlots > 0 ? "AVAILABLE" : "FULL",
+        },
+      });
+    } else if (isNowOccupying && !wasPreviouslyOccupying) {
+      // LOCK SLOT with non-negative floor
+      const decRes = await db.room.updateMany({
+        where: { id: booking.roomId, availableSlots: { gte: slotDelta } },
+        data: { availableSlots: { decrement: slotDelta } },
+      });
+
+      if (decRes.count === 0) {
+        await db.room.update({
+          where: { id: booking.roomId },
+          data: { availableSlots: 0, status: "FULL" },
+        });
+      } else {
+        const refreshed = await db.room.findUnique({
+          where: { id: booking.roomId },
+          select: { availableSlots: true },
+        });
+        if (refreshed && refreshed.availableSlots <= 0) {
+          await db.room.update({
+            where: { id: booking.roomId },
+            data: { status: "FULL" },
+          });
+        }
+      }
+    }
+  }
+
+  const updatedBooking = (await db.reservation.findUnique({
+    where: { id: bookingId },
     include: {
       listing: { select: { title: true, userId: true } },
-      user: { select: { name: true, email: true } }
-    }
-  }) as any;
+      user: { select: { name: true, email: true } },
+    },
+  })) as any;
 
   // Notify the user about the booking status update IF they are a registered user
   let title = "Booking Update";

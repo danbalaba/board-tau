@@ -4,4 +4,5 @@ const globalForPrisma = globalThis as unknown as { prisma: PrismaClient | undefi
 
 export const db = globalForPrisma.prisma ?? new PrismaClient();
 
-if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = db;
+// Persist singleton across warm serverless invocations in all environments
+globalForPrisma.prisma = db;
