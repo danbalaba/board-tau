@@ -22,9 +22,9 @@
   "overrides": {
     "braces": "3.0.3",
     "micromatch": "^4.0.8",
-    "fast-xml-parser": "^5.5.6",
+    "fast-xml-parser": "^5.12.0",
     "object-path": "^0.11.8",
-    "serialize-javascript": "^7.0.5",
+    "serialize-javascript": "^7.1.4",
     "fast-xml-builder": "^1.2.0",
     "@opentelemetry/core": "^2.8.0",
     "brace-expansion": "^5.0.12",
@@ -32,15 +32,20 @@
     "js-yaml": "^4.3.2",
     "uuid": "^11.1.1",
     "postcss": "^8.5.23",
-    "dompurify": "^3.4.16",
-    "@hono/node-server": "^2.0.5",
+    "dompurify": "^3.4.17",
+    "@hono/node-server": "^2.1.6",
     "baseline-browser-mapping": "^2.11.22",
     "browserslist": "^4.28.9",
-    "decode-uri-component": "^0.5.0",
-    "fast-uri": "^3.1.8",
-    "hono": "^4.13.7",
-    "ip-address": "^10.7.2",
-    "engine.io": "^6.6.11",
+    "decode-uri-component": "^0.5.1",
+    "fast-uri": "^3.1.9",
+    "hono": "^4.13.18",
+    "ip-address": "^10.7.5",
+    "body-parser": "^2.4.0",
+    "follow-redirects": "^1.16.1",
+    "engine.io": "^6.6.13",
+    "ws": "^8.23.1",
+    "terser": "^5.51.4",
+    "zod": "$zod",
     "nanoid": "^3.3.19",
     "proxy-addr": "^2.0.8",
     "source-map-js": "^1.2.2",
@@ -95,7 +100,7 @@
     "@radix-ui/react-tooltip": "^1.2.16",
     "@react-email/components": "1.0.12",
     "@react-email/render": "2.0.8",
-    "@sentry/nextjs": "^10.75.0",
+    "@sentry/nextjs": "^10.75.2",
     "@tabler/icons-react": "^3.0.0",
     "@tanstack/react-query": "^5.101.4",
     "@tanstack/react-table": "^8.21.3",
@@ -110,7 +115,7 @@
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
     "date-fns": "^4.1.0",
-    "fast-xml-parser": "^5.5.6",
+    "fast-xml-parser": "^5.12.0",
     "framer-motion": "^12.29.3",
     "html2canvas": "^1.4.1",
     "input-otp": "^1.4.2",
@@ -122,7 +127,7 @@
     "lodash.debounce": "^4.0.8",
     "lodash.throttle": "^4.1.1",
     "lucide-react": "^1.16.0",
-    "next": "^16.3.8",
+    "next": "^16.4.6",
     "next-auth": "^4.24.13",
     "next-themes": "^0.4.6",
     "nuqs": "^2.10.1",
@@ -168,7 +173,7 @@
     "vaul": "^1.1.2",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.2/xlsx-0.20.2.tgz",
     "yaml": "^2.9.1",
-    "zod": "4.4.3",
+    "zod": "4.6.6",
     "zustand": "^5.0.12"
   },
   "devDependencies": {
@@ -214,6 +219,6 @@
     "seed": "tsx prisma/seed.ts"
   },
   "resolutions": {
-    "fast-xml-parser": "5.5.6"
+    "fast-xml-parser": "5.12.0"
   }
 }
