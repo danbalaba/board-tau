@@ -305,7 +305,7 @@ export const respondToInquiry = async (
   return updatedInquiry;
 };
 
-export const deleteInquiry = async (inquiryId: string) => {
+export const deleteInquiry = async (inquiryId: string, targetArchived?: boolean) => {
   const landlord = await requireLandlord();
 
   const inquiry = await db.inquiry.findFirst({
@@ -321,8 +321,10 @@ export const deleteInquiry = async (inquiryId: string) => {
     throw new Error("Inquiry not found");
   }
 
+  const nextArchived = typeof targetArchived === "boolean" ? targetArchived : !inquiry.isArchived;
+
   return await db.inquiry.update({
     where: { id: inquiryId },
-    data: { isArchived: !inquiry.isArchived }
+    data: { isArchived: nextArchived }
   });
 };

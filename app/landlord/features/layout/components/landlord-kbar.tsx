@@ -7,6 +7,7 @@ import {
   KBarProvider,
   KBarSearch,
   KBarResults,
+  useKBar,
   useMatches,
   useRegisterActions,
 } from 'kbar';
@@ -34,8 +35,8 @@ import { Badge } from '@/app/admin/components/ui/badge';
 
 import Skeleton from '@/components/common/Skeleton';
 
-// --- Improved Content Fetching (react-query over API routes) ---
-const useLandlordSearchData = () => {
+// --- Improved Content Fetching (lazy react-query over API routes — only loads when KBar is opened) ---
+const useLandlordSearchData = (enabled: boolean) => {
   const propertiesQuery = useQuery({
     queryKey: ['landlord-search-properties'],
     queryFn: async () => {
@@ -44,6 +45,7 @@ const useLandlordSearchData = () => {
       const json = await res.json();
       return json.data?.listings || json.data || [];
     },
+    enabled,
     staleTime: 5 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
   });
@@ -56,6 +58,7 @@ const useLandlordSearchData = () => {
       const json = await res.json();
       return json.data || { inquiries: [] };
     },
+    enabled,
     staleTime: 5 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
   });
@@ -68,6 +71,7 @@ const useLandlordSearchData = () => {
       const json = await res.json();
       return json.data || { bookings: [] };
     },
+    enabled,
     staleTime: 5 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
   });
@@ -80,6 +84,7 @@ const useLandlordSearchData = () => {
       const json = await res.json();
       return json.data || { reviews: [] };
     },
+    enabled,
     staleTime: 5 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
   });
@@ -92,11 +97,12 @@ const useLandlordSearchData = () => {
       const json = await res.json();
       return json.data || { tenants: [] };
     },
+    enabled,
     staleTime: 5 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
   });
 
-  const isLoading = propertiesQuery.isLoading || inquiriesQuery.isLoading || bookingsQuery.isLoading || reviewsQuery.isLoading || tenantsQuery.isLoading;
+  const isLoading = enabled && (propertiesQuery.isLoading || inquiriesQuery.isLoading || bookingsQuery.isLoading || reviewsQuery.isLoading || tenantsQuery.isLoading);
 
   return {
     properties: propertiesQuery.data || [],
@@ -106,6 +112,21 @@ const useLandlordSearchData = () => {
     tenants: tenantsQuery.data?.tenants || [],
     isLoading,
   };
+};
+
+const useKBarHasOpened = () => {
+  const { visualState } = useKBar((state) => ({
+    visualState: state.visualState,
+  }));
+  const [hasOpened, setHasOpened] = useState(false);
+
+  useEffect(() => {
+    if (visualState !== 'hidden' && !hasOpened) {
+      setHasOpened(true);
+    }
+  }, [visualState, hasOpened]);
+
+  return hasOpened;
 };
 
 // --- Custom Result Item ---
@@ -202,7 +223,8 @@ ResultItem.displayName = 'ResultItem';
 // --- Custom Result Renderer ---
 const RenderResults = () => {
   const { results } = useMatches();
-  const { isLoading } = useLandlordSearchData();
+  const hasOpened = useKBarHasOpened();
+  const { isLoading } = useLandlordSearchData(hasOpened);
 
   return (
     <>
@@ -240,7 +262,8 @@ const RenderResults = () => {
 // -- Dynamic Actions Sub-component --
 const DynamicActionRegistry = () => {
   const router = useRouter();
-  const { properties, inquiries, bookings, reviews, tenants } = useLandlordSearchData();
+  const hasOpened = useKBarHasOpened();
+  const { properties, inquiries, bookings, reviews, tenants } = useLandlordSearchData(hasOpened);
 
   const dynamicActions = useMemo(() => {
     const list: any[] = [];

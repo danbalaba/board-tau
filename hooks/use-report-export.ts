@@ -118,10 +118,10 @@ export function useReportExport<T extends Record<string, any>>({
       };
 
       if (format === 'excel') {
-        exportToExcel(preparedRows, fileName, `${moduleTitle} Ledger`, metadata);
+        await exportToExcel(preparedRows, fileName, `${moduleTitle} Ledger`, metadata);
         toast.success(`Successfully exported ${preparedRows.length} records to Excel!`);
       } else if (format === 'csv') {
-        exportToCSV(preparedRows, fileName, metadata);
+        await exportToCSV(preparedRows, fileName, metadata);
         toast.success(`Successfully exported ${preparedRows.length} records to CSV!`);
       } else if (format === 'pdf') {
         const tableHeaders = Object.keys(preparedRows[0] || {});
@@ -220,10 +220,10 @@ export function useReportExport<T extends Record<string, any>>({
         };
 
         if (singleFormat === 'excel') {
-          exportToExcel(flatData, fileName, 'Item Spec Sheet', metadata);
+          await exportToExcel(flatData, fileName, 'Item Spec Sheet', metadata);
           toast.success('Exported Item Datasheet to Excel!');
         } else {
-          exportToCSV(flatData, fileName, metadata);
+          await exportToCSV(flatData, fileName, metadata);
           toast.success('Exported Item Datasheet to CSV!');
         }
       }

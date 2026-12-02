@@ -102,7 +102,8 @@ export function useModerationQueue(params?: ModerationQueryParams) {
       return data;
     },
     staleTime: 60000,
-    refetchInterval: 180000, // Background sync every 3 minutes (saves serverless CPU)
+    refetchInterval: 300000, // Background sync every 5 minutes while tab is active
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     placeholderData: keepPreviousData,
   });

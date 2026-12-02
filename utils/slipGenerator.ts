@@ -1,4 +1,4 @@
-import { jsPDF } from 'jspdf';
+import type { jsPDF as JsPDFInstance } from 'jspdf';
 import { encryptEntityId } from '@/lib/encryption';
 import { drawCode128InPdf } from '@/utils/barcode';
 
@@ -37,7 +37,7 @@ const formatPaymentReference = (ref?: string, resId?: string): string => {
 };
 
 // Helper to draw serrated paper receipt tear edges
-const drawSerratedEdge = (doc: jsPDF, y: number, isTop: boolean) => {
+const drawSerratedEdge = (doc: JsPDFInstance, y: number, isTop: boolean) => {
   const toothWidth = 3.2;
   const toothHeight = 1.8;
   const totalWidth = 80;
@@ -111,7 +111,9 @@ export const generateConfirmationSlipPDF = async (
 ): Promise<Blob | void> => {
   // Standard 80mm thermal receipt roll dimensions with comfortable spacing (80mm width x 270mm length)
   const PAGE_HEIGHT = 270;
-  const doc = new jsPDF({
+  const jspdfMod = await import('jspdf');
+  const JsPDFCtor = jspdfMod.jsPDF || (jspdfMod as any).default;
+  const doc = new JsPDFCtor({
     unit: 'mm',
     format: [80, PAGE_HEIGHT],
   });

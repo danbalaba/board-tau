@@ -5,6 +5,7 @@ import crypto from "crypto";
 import { verifyPayMongoSignature } from "@/services/payments/paymongo";
 import { createRestrictionToken, verifyRestrictionToken } from "@/lib/security-tokens";
 import { encryptEntityId, decryptEntityIdStrict } from "@/lib/encryption";
+import { sanitizeCallbackUrl } from "@/lib/security/sanitize";
 
 const mockFindFirst = jest.fn();
 const mockCreate = jest.fn();
@@ -289,6 +290,22 @@ describe("Security & Idempotency Regression Suite (Phases 3–4)", () => {
 
       expect(mockFindFirst).not.toHaveBeenCalled();
       expect(mockCreate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Open-redirect callbackUrl sanitization (Phase 6)", () => {
+    it("allows safe relative same-origin paths", () => {
+      expect(sanitizeCallbackUrl("/dashboard")).toBe("/dashboard");
+      expect(sanitizeCallbackUrl("/listings/abc?tab=rooms#top")).toBe("/listings/abc?tab=rooms#top");
+    });
+
+    it("rejects external origins, protocol-relative URLs, backslashes, and javascript URIs", () => {
+      expect(sanitizeCallbackUrl("https://evil.com/phish", "/")).toBe("/");
+      expect(sanitizeCallbackUrl("//evil.com/phish", "/")).toBe("/");
+      expect(sanitizeCallbackUrl("/\\evil.com", "/")).toBe("/");
+      expect(sanitizeCallbackUrl("javascript:alert(1)", "/")).toBe("/");
+      expect(sanitizeCallbackUrl("/ok\r\nSet-Cookie: a=1", "/")).toBe("/");
+      expect(sanitizeCallbackUrl(null, "/")).toBe("/");
     });
   });
 });

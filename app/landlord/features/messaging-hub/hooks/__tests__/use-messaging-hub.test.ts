@@ -39,6 +39,7 @@ jest.mock('@/lib/pusher-client', () => ({
   pusherClient: {
     subscribe: jest.fn(() => ({
       bind: jest.fn(),
+      unbind: jest.fn(),
       unbind_all: jest.fn(),
     })),
     unsubscribe: jest.fn(),

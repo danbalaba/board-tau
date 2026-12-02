@@ -51,19 +51,17 @@ export async function GET(req: NextRequest) {
         startDate.setDate(now.getDate() - 30);
     }
 
-    // Fetch all executive overview data in parallel
+    // Fetch all executive overview data in parallel (merged duplicate PAID reservation scans into 1 query)
     const [
       totalUsers,
       newUsers,
       activeUsers,
       totalListings,
       newListings,
-      totalRevenue,
+      paidReservations,
       totalReservations,
       averageRating,
-      topProperties,
       engagementTrend,
-      revenueTrend,
       propertyDistribution,
       occupancyTrends,
       recentActivities,
@@ -80,11 +78,12 @@ export async function GET(req: NextRequest) {
       // Properties
       db.listing.count(),
       db.listing.count({ where: { createdAt: { gte: startDate, lte: now } } }),
-      // Revenue (sum of room reservation fees for paid reservations)
+      // Single merged query for totalRevenue, topProperties, and revenueTrend
       db.reservation.findMany({
         where: { paymentStatus: 'PAID', createdAt: { gte: startDate, lte: now } },
-        select: { room: { select: { reservationFee: true } } },
-      }).then((reservations: any) => reservations.reduce((sum: any, res: any) => sum + (res.room?.reservationFee || 0), 0)),
+        select: { listingId: true, createdAt: true, room: { select: { reservationFee: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
       // Reservations
       db.reservation.count({ where: { createdAt: { gte: startDate, lte: now } } }),
       // Reviews
@@ -92,29 +91,6 @@ export async function GET(req: NextRequest) {
         where: { status: 'approved', createdAt: { gte: startDate, lte: now } },
         _avg: { rating: true },
       }).then((result: any) => (result._avg.rating || 0).toFixed(1)),
-      // Top properties (by reservation fee)
-      db.reservation.findMany({
-        where: { paymentStatus: 'PAID', createdAt: { gte: startDate, lte: now } },
-        select: { listingId: true, room: { select: { reservationFee: true } } }
-      }).then(async (data: any) => {
-        const listingRevenue: Record<string, number> = {};
-        data.forEach((res: any) => {
-          listingRevenue[res.listingId] = (listingRevenue[res.listingId] || 0) + (res.room?.reservationFee || 0);
-        });
-        const sortedListings = Object.entries(listingRevenue).sort((a, b) => b[1] - a[1]).slice(0, 5);
-        if (sortedListings.length === 0) return [];
-        const topListingIds = sortedListings.map(([id]) => id);
-        const topListings = await db.listing.findMany({
-          where: { id: { in: topListingIds } },
-          select: { id: true, title: true }
-        });
-        const titleMap = new Map(topListings.map((l: any) => [l.id, l.title]));
-        return sortedListings.map(([listingId, revenue]) => ({
-          listingId,
-          listingTitle: titleMap.get(listingId) || 'Unknown Property',
-          revenue,
-        }));
-      }),
       // Platform Engagement Trend
       Promise.all([
         db.user.findMany({
@@ -150,27 +126,6 @@ export async function GET(req: NextRequest) {
           groups[label][event.type] += 1;
         });
 
-        return Object.values(groups);
-      }),
-      // Revenue & Bookings Trend (Restored for executive dashboard)
-      db.reservation.findMany({
-        where: { paymentStatus: 'PAID', createdAt: { gte: startDate, lte: now } },
-        select: { createdAt: true, room: { select: { reservationFee: true } } },
-        orderBy: { createdAt: 'asc' },
-      }).then((reservations: any) => {
-        const groups: Record<string, { month: string, revenue: number, bookings: number }> = {};
-        reservations.forEach((res: any) => {
-          const date = new Date(res.createdAt);
-          const label = range === '1y' 
-            ? date.toLocaleString('default', { month: 'short' })
-            : date.toLocaleDateString('default', { month: 'short', day: 'numeric' });
-          
-          if (!groups[label]) {
-            groups[label] = { month: label, revenue: 0, bookings: 0 };
-          }
-          groups[label].revenue += (res.room?.reservationFee || 0);
-          groups[label].bookings += 1;
-        });
         return Object.values(groups);
       }),
       // Property Distribution by Category
@@ -285,12 +240,43 @@ export async function GET(req: NextRequest) {
       }),
     ]);
 
-    console.log('Overview API Debug:', {
-      totalUsers,
-      totalListings,
-      totalRevenue,
-      totalReservations,
+    // Derive totalRevenue, revenueTrend, and topProperties in a single pass from paidReservations
+    let totalRevenue = 0;
+    const listingRevenue: Record<string, number> = {};
+    const revenueTrendGroups: Record<string, { month: string; revenue: number; bookings: number }> = {};
+
+    (paidReservations as any[]).forEach((res) => {
+      const fee = res.room?.reservationFee || 0;
+      totalRevenue += fee;
+      if (res.listingId) {
+        listingRevenue[res.listingId] = (listingRevenue[res.listingId] || 0) + fee;
+      }
+      const date = new Date(res.createdAt);
+      const label = range === '1y'
+        ? date.toLocaleString('default', { month: 'short' })
+        : date.toLocaleDateString('default', { month: 'short', day: 'numeric' });
+      if (!revenueTrendGroups[label]) {
+        revenueTrendGroups[label] = { month: label, revenue: 0, bookings: 0 };
+      }
+      revenueTrendGroups[label].revenue += fee;
+      revenueTrendGroups[label].bookings += 1;
     });
+
+    const revenueTrend = Object.values(revenueTrendGroups);
+    const sortedListings = Object.entries(listingRevenue).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const topProperties = sortedListings.length === 0
+      ? []
+      : await db.listing.findMany({
+          where: { id: { in: sortedListings.map(([id]) => id) } },
+          select: { id: true, title: true },
+        }).then((topListings: any[]) => {
+          const titleMap = new Map(topListings.map((l) => [l.id, l.title]));
+          return sortedListings.map(([listingId, revenue]) => ({
+            listingId,
+            listingTitle: titleMap.get(listingId) || 'Unknown Property',
+            revenue,
+          }));
+        });
 
     // Calculate growth percentages
     const timeDiff = now.getTime() - startDate.getTime();
@@ -346,8 +332,8 @@ export async function GET(req: NextRequest) {
       recentSales: recentActivities.recentSales,
     };
 
-    // Cache overview response for 60 seconds
-    await cache.set(cacheKey, overviewData, 60);
+    // Cache overview response for 120 seconds
+    await cache.set(cacheKey, overviewData, 120);
 
     return NextResponse.json(
       ApiResponseFormatter.success(overviewData, 'Executive overview fetched successfully')

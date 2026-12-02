@@ -20,11 +20,13 @@ export async function GET(request: Request) {
     }
 
     // Parallel execution of all required data fetches
-    const [listing, tenantUser, room, inquiry, leaseContract, tenantSigRecord] = await Promise.all([
+    const [listing, tenantUser, room, inquiry, leaseContract, tenantSigRecord, activeReservation] = await Promise.all([
       db.listing.findUnique({
         where: { id: listingId },
         include: { 
-          user: true,
+          user: {
+            select: { id: true, name: true, businessName: true }
+          },
           listingLinks: {
             include: {
               attribute: true
@@ -32,7 +34,10 @@ export async function GET(request: Request) {
           }
         }
       }),
-      db.user.findUnique({ where: { id: tenantId } }),
+      db.user.findUnique({
+        where: { id: tenantId },
+        select: { id: true, name: true }
+      }),
       db.room.findUnique({ where: { id: roomId } }),
       db.inquiry.findFirst({
         where: { listingId, userId: tenantId, roomId },
@@ -49,6 +54,15 @@ export async function GET(request: Request) {
           contract: { listingId }
         },
         orderBy: { signedAt: 'desc' }
+      }),
+      db.reservation.findFirst({
+        where: {
+          listingId,
+          userId: tenantId,
+          roomId,
+          status: { not: "CANCELLED" }
+        },
+        select: { id: true, status: true }
       })
     ]);
 
@@ -66,6 +80,14 @@ export async function GET(request: Request) {
     if (!tenantUser) return NextResponse.json({ error: "Tenant not found" }, { status: 404 });
     if (!room) return NextResponse.json({ error: "Room not found" }, { status: 404 });
     if (!inquiry) return NextResponse.json({ error: "Inquiry not found" }, { status: 404 });
+
+    // Prevent pre-approval contract & landlord signature leakage to unapproved/rejected tenants
+    if (isTenant && !isLandlord && !isAdmin && inquiry.status !== "APPROVED" && !activeReservation) {
+      return NextResponse.json(
+        { error: "Lease contract is only available after your inquiry has been approved." },
+        { status: 403 }
+      );
+    }
 
     const businessInfo = (listing.businessInfo as any) || {};
 

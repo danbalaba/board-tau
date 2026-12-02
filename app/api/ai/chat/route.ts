@@ -88,18 +88,38 @@ export async function POST(req: Request) {
         { status: 429 }
       );
     }
-    const { messages, currentPath } = await req.json();
+    const body = await req.json();
+    const rawMessages = body?.messages;
+    const currentPath = typeof body?.currentPath === "string" ? body.currentPath.slice(0, 120) : "/";
 
-    const lastMsgObj = messages[messages.length - 1] || {};
-    let lastMessage = sanitizeSearchQuery(lastMsgObj.content || "", 300);
+    if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
+      return NextResponse.json({ error: "Messages array is required" }, { status: 400 });
+    }
 
-    // OWASP Security Guardrail: Check for Prompt Injection & Secret Extraction Attacks
-    const injectionCheck = detectPromptInjection(lastMessage);
-    if (injectionCheck.isInjection) {
-      return NextResponse.json({
-        reply: "I am Kerby, the official AI Assistant for BoardTAU. System security policies strictly prohibit processing system override or credential extraction prompts.",
-        suggestedPrompts: ["How do I book a room?", "What is required for KYC?", "Where is BoardTAU located?"]
-      });
+    // Bound history to last 10 turns, restrict roles strictly to user/assistant, and sanitize every message
+    const messages = rawMessages
+      .slice(-10)
+      .filter((m: any) => m && typeof m.content === "string")
+      .map((m: any) => ({
+        role: m.role === "assistant" ? "assistant" : "user",
+        content: sanitizeSearchQuery(m.content, 300),
+      }))
+      .filter((m) => m.content.length > 0);
+
+    if (messages.length === 0) {
+      return NextResponse.json({ error: "No valid message content provided" }, { status: 400 });
+    }
+
+    const lastMessage = messages[messages.length - 1].content;
+
+    // OWASP Security Guardrail: Check ALL messages in history for prompt injection & secret extraction
+    for (const msg of messages) {
+      if (msg.role === "user" && detectPromptInjection(msg.content).isInjection) {
+        return NextResponse.json({
+          reply: "I am Kerby, the official AI Assistant for BoardTAU. System security policies strictly prohibit processing system override or credential extraction prompts.",
+          suggestedPrompts: ["How do I book a room?", "What is required for KYC?", "Where is BoardTAU located?"]
+        });
+      }
     }
 
     // TIER 1: Response Dictionary & Intent Matcher (0ms, 100% pre-verified response)

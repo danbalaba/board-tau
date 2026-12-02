@@ -8,6 +8,7 @@ jest.mock('@upstash/redis', () => {
     set: jest.fn(),
     del: jest.fn(),
     keys: jest.fn(),
+    scan: jest.fn(),
     exists: jest.fn(),
     flushdb: jest.fn(),
   };
@@ -63,12 +64,12 @@ describe('redis cache utility', () => {
     expect(mockRedis.del).toHaveBeenCalledWith('key');
   });
 
-  it('deletes by pattern', async () => {
-    mockRedis.keys.mockResolvedValueOnce(['key1', 'key2']);
+  it('deletes by pattern using non-blocking SCAN', async () => {
+    mockRedis.scan.mockResolvedValueOnce(['0', ['key1', 'key2']]);
     mockRedis.del.mockResolvedValueOnce(2);
     const result = await cache.delPattern('key*');
     expect(result).toBe(true);
-    expect(mockRedis.keys).toHaveBeenCalledWith('key*');
+    expect(mockRedis.scan).toHaveBeenCalledWith(0, { match: 'key*', count: 100 });
     expect(mockRedis.del).toHaveBeenCalledWith('key1', 'key2');
   });
 

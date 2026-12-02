@@ -3,7 +3,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { Toaster, sileo } from "sileo";
-import { useMediaQuery } from "react-responsive";
 import { Toaster as HotToaster } from "./Toast";
 import { useTheme } from "next-themes";
 
@@ -20,20 +19,25 @@ interface ResponsiveToastContextType {
 
 const ResponsiveToastContext = createContext<ResponsiveToastContextType | undefined>(undefined);
 
-// Custom hook to get screen dimensions
+// Custom hook to detect mobile breakpoint via matchMedia (fires only when crossing 768px)
 const useScreenSize = () => {
   const [isMobile, setIsMobile] = useState(false);
-  const isMobileMQ = useMediaQuery({ maxWidth: 768 });
 
   useEffect(() => {
-    // Initial check for mobile to avoid the "false" state on mount
-    const checkMobile = () => {
-      setIsMobile(window.innerWidth <= 768);
+    setIsMobile(window.innerWidth <= 768);
+    if (typeof window.matchMedia !== "function") return;
+
+    const mql = window.matchMedia("(max-width: 768px)");
+    const handleChange = (e: MediaQueryListEvent) => {
+      setIsMobile(e.matches);
     };
-    
-    checkMobile();
-    window.addEventListener('resize', checkMobile);
-    return () => window.removeEventListener('resize', checkMobile);
+
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", handleChange);
+      return () => mql.removeEventListener("change", handleChange);
+    }
+    mql.addListener?.(handleChange);
+    return () => mql.removeListener?.(handleChange);
   }, []);
 
   return { isMobile };
@@ -132,15 +136,14 @@ export const ResponsiveToastProvider: React.FC<{ children: React.ReactNode }> = 
 
   return (
     <ResponsiveToastContext.Provider value={toastMethods}>
-      <ResponsiveToasters />
+      <ResponsiveToasters isMobile={isMobile} />
       {children}
     </ResponsiveToastContext.Provider>
   );
 };
 
 // Responsive toasters component
-const ResponsiveToasters: React.FC = () => {
-  const { isMobile } = useScreenSize();
+const ResponsiveToasters: React.FC<{ isMobile: boolean }> = ({ isMobile }) => {
   const { theme } = useTheme();
 
   return (

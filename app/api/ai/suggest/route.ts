@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
 import redis, { cache } from "@/lib/redis";
 import { Ratelimit } from "@upstash/ratelimit";
 import { generateAIResponse } from "@/lib/ai/ai-provider";
-import { sanitizeAIOutput } from "@/lib/security/sanitize";
+import { sanitizeAIOutput, sanitizeSearchQuery, detectPromptInjection } from "@/lib/security/sanitize";
 import { z } from "zod";
 
 const aiSuggestSchema = z.array(
@@ -29,20 +30,69 @@ export async function POST(req: NextRequest) {
     
     const { listings, searchParams } = await req.json();
 
-    if (!listings || listings.length === 0) {
+    if (!Array.isArray(listings) || listings.length === 0) {
       return NextResponse.json({ suggestions: [] });
     }
 
-    const listingIds = listings.map((l: any) => l.id).sort().join("_");
-    const cacheKey = cache.generateKey("ai:suggest", { ids: listingIds, params: searchParams });
+    const safeParams = {
+      roomType: sanitizeSearchQuery(String(searchParams?.roomType || ""), 60),
+      propertyType: sanitizeSearchQuery(String(searchParams?.propertyType || searchParams?.categories || ""), 60),
+      college: sanitizeSearchQuery(String(searchParams?.college || ""), 80),
+      amenities: sanitizeSearchQuery(String(searchParams?.amenities || ""), 120),
+      maxPrice: searchParams?.maxPrice ? Number(searchParams.maxPrice) || undefined : undefined,
+    };
+
+    const userWants: string[] = [];
+    if (safeParams.roomType) userWants.push(`${safeParams.roomType} room`);
+    if (safeParams.propertyType) userWants.push(safeParams.propertyType);
+    if (safeParams.college) userWants.push(`near ${safeParams.college}`);
+    if (safeParams.amenities) userWants.push(safeParams.amenities);
+    if (safeParams.maxPrice) userWants.push(`budget up to ₱${safeParams.maxPrice}/month`);
+    const userQuery = userWants.length > 0 ? userWants.join(", ") : "a comfortable boarding house";
+
+    if (detectPromptInjection(userQuery).isInjection) {
+      return NextResponse.json({ suggestions: [] });
+    }
+
+    const requestedIds = Array.from(
+      new Set(
+        listings
+          .map((l: any) => (typeof l === "string" ? l : l?.id))
+          .filter((id: any): id is string => typeof id === "string" && id.trim().length > 0 && id.length <= 64)
+      )
+    ).slice(0, 6);
+
+    if (requestedIds.length === 0) {
+      return NextResponse.json({ suggestions: [] });
+    }
+
+    const listingIds = [...requestedIds].sort().join("_");
+    const cacheKey = cache.generateKey("ai:suggest", { ids: listingIds, params: safeParams });
     const cachedData = await cache.get(cacheKey);
 
     if (cachedData) {
       return NextResponse.json(cachedData);
     }
 
+    // Fetch authoritative DB records so untrusted client payloads cannot poison the 7-day shared Redis cache
+    const dbListings = await db.listing.findMany({
+      where: {
+        id: { in: requestedIds },
+        status: "APPROVED",
+      },
+      include: {
+        propertyType: { select: { name: true } },
+        listingLinks: { include: { attribute: true } },
+        rooms: { include: { roomTypeDefinition: true } },
+      },
+    });
+
+    if (dbListings.length === 0) {
+      return NextResponse.json({ suggestions: [] });
+    }
+
     // Build a compact listing summary supporting Super Admin taxonomy
-    const listingSummaries = listings.slice(0, 6).map((l: any, i: number) => {
+    const listingSummaries = dbListings.slice(0, 6).map((l: any, i: number) => {
       const propType = l.propertyType?.name || (Array.isArray(l.category) ? l.category.join(", ") : l.category) || "Property";
       const roomTypes = l.rooms?.map((r: any) => {
         const name = r.roomTypeDefinition?.name || r.name || "Room";
@@ -64,14 +114,6 @@ export async function POST(req: NextRequest) {
         roomTypes: roomTypes,
       };
     });
-
-    const userWants: string[] = [];
-    if (searchParams.roomType) userWants.push(`${searchParams.roomType} room`);
-    if (searchParams.propertyType || searchParams.categories) userWants.push(`${searchParams.propertyType || searchParams.categories}`);
-    if (searchParams.college) userWants.push(`near ${searchParams.college}`);
-    if (searchParams.amenities) userWants.push(searchParams.amenities);
-    if (searchParams.maxPrice) userWants.push(`budget up to ₱${searchParams.maxPrice}/month`);
-    const userQuery = userWants.length > 0 ? userWants.join(", ") : "a comfortable boarding house";
 
     const systemPrompt = `
 You are a helpful assistant for BoardTAU, a boarding house search platform for Filipino students.

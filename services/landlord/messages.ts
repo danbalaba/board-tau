@@ -55,35 +55,99 @@ export async function getLandlordConversations(): Promise<Conversation[]> {
     }
   });
 
-  const pairsArray = Array.from(uniquePairs.values());
+  const pairsArray = Array.from(uniquePairs.values()).slice(0, 100);
   if (pairsArray.length === 0) return [];
 
   // ============================================================
-  // OPTIMIZED: 3 bulk queries instead of 3 × N individual queries
+  // OPTIMIZED: Bounded latest-message lookup per thread + narrow projections
   // ============================================================
 
-  // BULK QUERY 1: Get ALL messages for all pairs at once, sorted by newest first
-  const allMessages = await db.message.findMany({
-    where: {
-      OR: pairsArray.map(({ listingId, tenantId }) => ({
-        listingId,
-        OR: [
-          { senderId: landlordId, receiverId: tenantId },
-          { senderId: tenantId, receiverId: landlordId },
-        ],
-      })),
-    },
-    orderBy: { createdAt: 'desc' },
-    include: {
-      listing: { select: { title: true, imageSrc: true, images: true } },
-      sender: { select: { id: true, name: true, image: true } },
-      receiver: { select: { id: true, name: true, image: true } },
-    },
-  });
+  const [latestMessages, unreadCounts, allInquiries, allReservations] = await Promise.all([
+    // Fetch only the single latest message per conversation pair (avoids full message history scan)
+    Promise.all(
+      pairsArray.map(({ listingId, tenantId }) =>
+        db.message.findFirst({
+          where: {
+            listingId,
+            OR: [
+              { senderId: landlordId, receiverId: tenantId },
+              { senderId: tenantId, receiverId: landlordId },
+            ],
+          },
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            listingId: true,
+            senderId: true,
+            receiverId: true,
+            content: true,
+            createdAt: true,
+            isArchived: true,
+            listing: {
+              select: {
+                title: true,
+                imageSrc: true,
+                images: { take: 1, select: { url: true } },
+              },
+            },
+            sender: { select: { id: true, name: true, image: true } },
+            receiver: { select: { id: true, name: true, image: true } },
+          },
+        })
+      )
+    ),
+    // Count unread messages grouped by (listingId + senderId)
+    db.message.groupBy({
+      by: ['listingId', 'senderId'],
+      where: {
+        receiverId: landlordId,
+        read: false,
+        senderId: { in: pairsArray.map((p) => p.tenantId) },
+      },
+      _count: { id: true },
+    }),
+    // Get inquiry/room contexts with narrow projection
+    db.inquiry.findMany({
+      where: {
+        OR: pairsArray.map(({ listingId, tenantId }) => ({
+          listingId,
+          userId: tenantId,
+        })),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(pairsArray.length * 3, 300),
+      select: {
+        listingId: true,
+        userId: true,
+        status: true,
+        checkOutDate: true,
+        room: {
+          select: { images: { take: 1, select: { url: true } } },
+        },
+      },
+    }),
+    // Get reservation contexts with narrow projection
+    db.reservation.findMany({
+      where: {
+        OR: pairsArray.map(({ listingId, tenantId }) => ({
+          listingId,
+          userId: tenantId,
+        })),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(pairsArray.length * 3, 300),
+      select: {
+        listingId: true,
+        userId: true,
+        status: true,
+        endDate: true,
+      },
+    }),
+  ]);
 
-  // Pick the LATEST message per conversation pair (first occurrence = latest due to desc sort)
-  const lastMessageMap = new Map<string, typeof allMessages[0]>();
-  for (const msg of allMessages) {
+  const lastMessageMap = new Map<string, NonNullable<typeof latestMessages[0]>>();
+  for (const msg of latestMessages) {
+    if (!msg) continue;
     const otherUserId = msg.senderId === landlordId ? msg.receiverId : msg.senderId;
     const key = `${msg.listingId}_${otherUserId}`;
     if (!lastMessageMap.has(key)) {
@@ -91,37 +155,10 @@ export async function getLandlordConversations(): Promise<Conversation[]> {
     }
   }
 
-  // BULK QUERY 2: Count ALL unread messages grouped by (listingId + senderId)
-  const unreadCounts = await db.message.groupBy({
-    by: ['listingId', 'senderId'],
-    where: {
-      receiverId: landlordId,
-      read: false,
-      senderId: { in: pairsArray.map(p => p.tenantId) },
-    },
-    _count: { id: true },
-  });
-
   const unreadMap = new Map<string, number>();
   for (const u of unreadCounts) {
     unreadMap.set(`${u.listingId}_${u.senderId}`, u._count.id);
   }
-
-  // BULK QUERY 3: Get ALL inquiry/room contexts at once
-  const allInquiries = await db.inquiry.findMany({
-    where: {
-      OR: pairsArray.map(({ listingId, tenantId }) => ({
-        listingId,
-        userId: tenantId,
-      })),
-    },
-    orderBy: { createdAt: 'desc' },
-    include: {
-      room: {
-        include: { images: { take: 1, select: { url: true } } }
-      }
-    },
-  });
 
   // Pick the latest inquiry per pair
   const inquiryMap = new Map<string, typeof allInquiries[0]>();
@@ -131,17 +168,6 @@ export async function getLandlordConversations(): Promise<Conversation[]> {
       inquiryMap.set(key, inq);
     }
   }
-
-  // BULK QUERY 4: Get ALL reservation contexts at once
-  const allReservations = await db.reservation.findMany({
-    where: {
-      OR: pairsArray.map(({ listingId, tenantId }) => ({
-        listingId,
-        userId: tenantId,
-      })),
-    },
-    orderBy: { createdAt: 'desc' },
-  });
 
   const reservationMap = new Map<string, typeof allReservations[0]>();
   for (const res of allReservations) {
@@ -237,7 +263,7 @@ export async function getConversationHistory(listingId: string, tenantId: string
 
   const landlordId = session.user.id;
 
-  // Verify that the conversation involves the landlord
+  // Verify that the conversation involves the landlord (bounded to latest 200 messages)
   const messages = await db.message.findMany({
     where: {
       listingId,
@@ -247,8 +273,9 @@ export async function getConversationHistory(listingId: string, tenantId: string
       ]
     },
     orderBy: {
-      createdAt: 'asc'
+      createdAt: 'desc'
     },
+    take: 200,
     include: {
       sender: {
         select: {
@@ -260,7 +287,7 @@ export async function getConversationHistory(listingId: string, tenantId: string
     }
   });
 
-  const decryptedMessages = messages.map((msg: any) => ({
+  const decryptedMessages = messages.reverse().map((msg: any) => ({
     ...msg,
     content: decryptMessage(msg.content)
   }));

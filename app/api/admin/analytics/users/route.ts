@@ -1,12 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { cache } from '@/lib/redis';
 import { ApiResponseFormatter } from '@/lib/api-response';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 
-// Ensure the route is always fresh and skips static optimization
 export const dynamic = 'force-dynamic';
-export const revalidate = 0;
 
 export async function GET(req: NextRequest) {
   try {
@@ -18,22 +17,24 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const range = searchParams.get('range') || '30d';
 
-    // 1. Fetch Core Data (Direct Profile Fields Only)
-    const allUsers = await db.user.findMany({
+    const cacheKey = `admin:analytics:users:${range}`;
+    const cached = await cache.get(cacheKey);
+    if (cached) {
+      return NextResponse.json(ApiResponseFormatter.success(cached));
+    }
+
+    // 1. Fetch only non-deleted users with narrow direct profile fields
+    const activeRaw = await db.user.findMany({
+      where: { deletedAt: null },
       select: {
-        id: true,
         createdAt: true,
         role: true,
         isVerifiedLandlord: true,
-        deletedAt: true,
         lastLogin: true,
         city: true,
-        region: true
-      }
+        region: true,
+      },
     });
-
-    // Filter out deleted users for the dashboard
-    const activeRaw = allUsers.filter((u: any) => u.deletedAt === null);
 
     // 2. Role Distribution
     const rolesMap: Record<string, number> = { 'Admin': 0, 'Landlord': 0, 'User': 0 };
@@ -96,7 +97,7 @@ export async function GET(req: NextRequest) {
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const trulyActiveCount = activeRaw.filter((u: any) => u.lastLogin && new Date(u.lastLogin) >= thirtyDaysAgo).length;
 
-    return NextResponse.json(ApiResponseFormatter.success({
+    const payload = {
       totalUsers: activeRaw.length,
       newUsers: activeRaw.filter((u: any) => u.createdAt >= thirtyDaysAgo).length,
       activeUsers: trulyActiveCount || Math.max(1, activeRaw.length),
@@ -105,7 +106,11 @@ export async function GET(req: NextRequest) {
       locationData,
       growthData,
       timeRange: range
-    }));
+    };
+
+    await cache.set(cacheKey, payload, 60);
+
+    return NextResponse.json(ApiResponseFormatter.success(payload));
 
   } catch (error) {
     console.error('SYSTEM SYNC ERROR:', error);

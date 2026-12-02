@@ -27,11 +27,14 @@ export async function GET(
         createdAt: true,
         role: true,
         listings: {
+          where: {
+            status: "APPROVED",
+          },
           select: {
             id: true,
             title: true,
             imageSrc: true,
-            images: true,
+            images: { take: 1, select: { url: true } },
             propertyType: {
               select: {
                 name: true,
@@ -52,10 +55,14 @@ export async function GET(
       return NextResponse.json({ success: false, error: "Landlord not found" }, { status: 404 });
     }
 
-    // Verify it is indeed a landlord (though anyone can view a host profile generally)
-    if (landlord.role !== "LANDLORD") {
-       // Silently handle if they are chatting with another user? 
-       // In BoardTAU, you only chat with Landlords as a user.
+    // Prevent non-landlord PII enumeration (regular students' emails/phones must never be exposed here)
+    const isHostRole =
+      landlord.role === "LANDLORD" ||
+      landlord.role === "ADMIN" ||
+      landlord.role === "SUPER_ADMIN";
+
+    if (!isHostRole && landlord.listings.length === 0) {
+      return NextResponse.json({ success: false, error: "Landlord not found" }, { status: 404 });
     }
 
     return NextResponse.json({

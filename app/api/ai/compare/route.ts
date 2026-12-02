@@ -1,9 +1,7 @@
 import { NextResponse } from "next/server";
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { db } from "@/lib/db";
 import redis, { cache } from "@/lib/redis";
 import { Ratelimit } from "@upstash/ratelimit";
-import { captureAIGeneration } from "@/lib/posthog-ai";
-import { getCurrentUser } from "@/services/user";
 import { z } from "zod";
 import { sanitizeSearchQuery, detectPromptInjection, sanitizeAIOutput } from "@/lib/security/sanitize";
 
@@ -11,8 +9,6 @@ const aiCompareSchema = z.object({
   reply: z.string(),
   suggestedPrompts: z.array(z.string()).optional().default([])
 });
-
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || "");
 
 const ratelimit = new Ratelimit({
   redis: redis,
@@ -31,16 +27,16 @@ export async function POST(req: Request) {
         { status: 429 }
       );
     }
-    if (!process.env.GEMINI_API_KEY) {
+    if (!process.env.GEMINI_API_KEY && !process.env.GROQ_API_KEY) {
       return NextResponse.json(
-        { reply: "System Error: Gemini API Key is missing. Please check your .env file." },
+        { reply: "System Error: AI API Key is missing. Please check your .env file." },
         { status: 500 }
       );
     }
 
     let { listings, userMessage } = await req.json();
 
-    if (!listings || !userMessage) {
+    if (!Array.isArray(listings) || listings.length === 0 || typeof userMessage !== "string" || !userMessage.trim()) {
       return NextResponse.json({ reply: "Missing listings or message." }, { status: 400 });
     }
 
@@ -55,8 +51,21 @@ export async function POST(req: Request) {
       });
     }
 
-    // Check Cache
-    const listingIds = listings.map((l: any) => l.id).sort().join("_");
+    // Extract & cap unique listing IDs (max 5) and fetch authoritative DB records to prevent shared Redis cache poisoning
+    const requestedIds = Array.from(
+      new Set(
+        listings
+          .map((l: any) => (typeof l === "string" ? l : l?.id))
+          .filter((id: any): id is string => typeof id === "string" && id.trim().length > 0 && id.length <= 64)
+      )
+    ).slice(0, 5);
+
+    if (requestedIds.length === 0) {
+      return NextResponse.json({ reply: "No valid listings provided." }, { status: 400 });
+    }
+
+    // Check Cache using canonical sorted IDs
+    const listingIds = [...requestedIds].sort().join("_");
     const cacheKey = cache.generateKey("ai:compare", { ids: listingIds, q: userMessage.toLowerCase().trim() });
     const cachedData = await cache.get(cacheKey);
 
@@ -64,8 +73,24 @@ export async function POST(req: Request) {
       return NextResponse.json(cachedData);
     }
 
-    // Format the listings data dynamically supporting Super Admin Taxonomy & Relational Models
-    const formattedListings = listings.map((l: any) => {
+    const dbListings = await db.listing.findMany({
+      where: {
+        id: { in: requestedIds },
+        status: "APPROVED",
+      },
+      include: {
+        propertyType: { select: { name: true } },
+        listingLinks: { include: { attribute: true } },
+        rooms: { include: { roomTypeDefinition: true } },
+      },
+    });
+
+    if (dbListings.length === 0) {
+      return NextResponse.json({ reply: "Selected listings could not be found." }, { status: 404 });
+    }
+
+    // Format authoritative DB listings data (never untrusted client descriptions/prices)
+    const formattedListings = dbListings.map((l: any) => {
       const id = l.id;
       const title = l.title;
       const price = l.price;

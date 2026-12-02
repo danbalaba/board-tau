@@ -127,7 +127,7 @@ export const NotificationProvider = ({ children }: { children: React.ReactNode }
     const channelName = `private-user-${userId}`;
     const channel = pusherClient.subscribe(channelName);
 
-    channel.bind("new-notification", (newNotif: NotificationItem) => {
+    const handleNewNotification = (newNotif: NotificationItem) => {
       setNotifications((prev) => {
         // Prevent duplicates
         if (prev.some((n) => n.id === newNotif.id)) return prev;
@@ -150,11 +150,12 @@ export const NotificationProvider = ({ children }: { children: React.ReactNode }
         title: newNotif.title,
         description: newNotif.description
       });
-    });
+    };
+
+    channel.bind("new-notification", handleNewNotification);
 
     return () => {
-      channel.unbind("new-notification");
-      pusherClient.unsubscribe(channelName);
+      channel.unbind("new-notification", handleNewNotification);
     };
   }, [userId]);
 

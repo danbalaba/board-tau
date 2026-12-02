@@ -146,3 +146,25 @@ export function sanitizeImgUrl(url: string | null | undefined): string {
 
   return '';
 }
+
+/**
+ * Validates a redirect / callbackUrl parameter to prevent Open Redirect attacks.
+ * Allows ONLY same-origin relative paths starting with a single `/` (rejecting `//evil.com`, `/\evil.com`, `https://`, `javascript:`, or control chars).
+ */
+export function sanitizeCallbackUrl(url: string | null | undefined, fallback: string = '/'): string {
+  if (!url || typeof url !== 'string') return fallback;
+  const trimmed = url.trim();
+  if (!trimmed) return fallback;
+  // Reject control characters or non-relative schemes/protocol-relative URLs
+  if (/[\r\n\t\0]/.test(trimmed)) return fallback;
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+    return fallback;
+  }
+  try {
+    const resolved = new URL(trimmed, 'http://localhost');
+    if (resolved.origin !== 'http://localhost') return fallback;
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return fallback;
+  }
+}

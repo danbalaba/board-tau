@@ -129,8 +129,23 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Inquiry not found or unauthorized" }, { status: 404 });
     }
 
-    // 2. Archive / Restore toggle (preserves tenant copy in the database)
-    const result = await deleteInquiry(inquiryId);
+    // Optional explicit target state (`isArchived` query or JSON body) for idempotent archive/restore
+    const isArchivedParam = searchParams.get("isArchived");
+    let targetArchived: boolean | undefined =
+      isArchivedParam === "true" ? true : isArchivedParam === "false" ? false : undefined;
+    if (targetArchived === undefined) {
+      try {
+        const body = await request.json();
+        if (typeof body?.isArchived === "boolean") {
+          targetArchived = body.isArchived;
+        }
+      } catch {
+        // DELETE requests commonly have no body — fallback to toggle behavior
+      }
+    }
+
+    // 2. Archive / Restore (idempotent when explicit state is supplied)
+    const result = await deleteInquiry(inquiryId, targetArchived);
 
     return NextResponse.json({
       success: true,

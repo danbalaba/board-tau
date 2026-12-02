@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/services/user";
 import { db } from "@/lib/db";
-import { cache } from "@/lib/redis";
+import redis, { cache } from "@/lib/redis";
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ reviewId: string }> }
 ) {
+  let lockKey: string | null = null;
   try {
     const currentUser = await getCurrentUser();
     const { reviewId } = await params;
@@ -19,6 +20,17 @@ export async function POST(
       return new NextResponse("Invalid ID", { status: 400 });
     }
 
+    // Single-flight Redis lock prevents concurrent double-clicks from duplicating or losing likes
+    lockKey = `lock:review_like:${reviewId}:${currentUser.id}`;
+    try {
+      const acquired = await redis.set(lockKey, "1", { nx: true, ex: 3 });
+      if (!acquired) {
+        return new NextResponse("Too many concurrent like requests", { status: 429 });
+      }
+    } catch {
+      lockKey = null;
+    }
+
     const review = await db.review.findUnique({
       where: {
         id: reviewId,
@@ -29,13 +41,13 @@ export async function POST(
       return new NextResponse("Review not found", { status: 404 });
     }
 
-    let likedIds = [...((review as any).likedIds || [])];
-
-    if (likedIds.includes(currentUser.id)) {
-      likedIds = likedIds.filter((id: string) => id !== currentUser.id);
+    const existingSet = new Set<string>(((review as any).likedIds || []) as string[]);
+    if (existingSet.has(currentUser.id)) {
+      existingSet.delete(currentUser.id);
     } else {
-      likedIds.push(currentUser.id);
+      existingSet.add(currentUser.id);
     }
+    const likedIds = Array.from(existingSet);
 
     const updatedReview = await db.review.update({
       where: {
@@ -53,7 +65,11 @@ export async function POST(
 
     return NextResponse.json(updatedReview);
   } catch (error: any) {
-    console.log("REVIEW_LIKE_ERROR", error);
+    console.error("REVIEW_LIKE_ERROR", error);
     return new NextResponse("Internal Error", { status: 500 });
+  } finally {
+    if (lockKey) {
+      await redis.del(lockKey).catch(() => {});
+    }
   }
 }

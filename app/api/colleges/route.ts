@@ -4,18 +4,40 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { cache } from "@/lib/redis";
 
-export const dynamic = "force-dynamic";
-
 // Public & Admin GET - Fetch colleges for dropdowns or admin management
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const includeDisabled = searchParams.get("includeDisabled") === "true";
+
+    // Fast CDN + Redis read-through path for public active colleges (zero session/DB hit on cache HIT)
+    if (!includeDisabled) {
+      const cached = await cache.get("taxonomy:campusColleges:active");
+      if (Array.isArray(cached) && cached.length > 0) {
+        return NextResponse.json(cached, {
+          headers: {
+            "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+          },
+        });
+      }
+
+      const activeColleges = await db.campusCollege.findMany({
+        where: { isActive: true },
+        orderBy: { order: "asc" },
+      });
+
+      await cache.set("taxonomy:campusColleges:active", activeColleges, 3600);
+
+      return NextResponse.json(activeColleges, {
+        headers: {
+          "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+        },
+      });
+    }
+
     const session = await getServerSession(authOptions);
     const isAdmin = session?.user?.role === "SUPER_ADMIN" || session?.user?.role === "ADMIN";
-
-    // Only include disabled colleges when explicitly requested AND caller is admin
-    const whereCondition = (includeDisabled && isAdmin) ? {} : { isActive: true };
+    const whereCondition = isAdmin ? {} : { isActive: true };
 
     const colleges = await db.campusCollege.findMany({
       where: whereCondition,
@@ -26,7 +48,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json(colleges, {
       headers: {
-        "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+        "Cache-Control": "no-store",
       },
     });
   } catch (error) {
@@ -39,7 +61,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session || session.user.role !== "SUPER_ADMIN") {
+    if (!session || (session.user.role !== "SUPER_ADMIN" && session.user.role !== "ADMIN")) {
       return new NextResponse("Unauthorized", { status: 401 });
     }
 

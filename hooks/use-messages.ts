@@ -304,7 +304,7 @@ export const useMessages = (initialConversations: TenantConversation[], currentU
     const channelName = `private-chat-${activeConversation.listingId}-${[currentUserId, activeConversation.landlordId].sort().join("-")}`;
     const channel = pusherClient.subscribe(channelName);
 
-    channel.bind("new-message", (newMessage: Message) => {
+    const handleNewMessage = (newMessage: Message) => {
       setLocalMessages((prev) => {
         if (prev.some((m) => m.id === newMessage.id)) return prev;
         return [...prev, newMessage];
@@ -335,14 +335,17 @@ export const useMessages = (initialConversations: TenantConversation[], currentU
         const item = updatedConversations.splice(index, 1)[0];
         return [item, ...updatedConversations];
       });
-    });
+    };
+
+    channel.bind("new-message", handleNewMessage);
 
     return () => {
+      channel.unbind?.("new-message", handleNewMessage);
       pusherClient.unsubscribe(channelName);
     };
   }, [activeConversation, currentUserId, queryClient]);
 
-  // Global Real-time Listener for user channel (updates inbox list even when viewing a different conversation)
+  // Global Real-time Listener for user channel (updates inbox list without triggering a 4x refetch storm)
   useEffect(() => {
     if (!currentUserId) return;
 
@@ -350,22 +353,20 @@ export const useMessages = (initialConversations: TenantConversation[], currentU
     const userChannel = pusherClient.subscribe(userChannelName);
 
     const handleMessageNotif = (data: any) => {
-      refetchConversations();
-      queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      queryClient.invalidateQueries({ queryKey: ["messages"] });
-
       const currentActive = activeConversationRef.current;
-      if (currentActive && data?.listingId === currentActive.listingId) {
-        refetchMessages();
+      // When viewing a different thread, refresh the inbox list once;
+      // the active thread already receives messages directly over its private-chat channel.
+      if (!currentActive || data?.listingId !== currentActive.listingId) {
+        queryClient.invalidateQueries({ queryKey: ["conversations"] });
       }
     };
 
     userChannel.bind("message-notification", handleMessageNotif);
 
     return () => {
-      userChannel.unbind("message-notification", handleMessageNotif);
+      userChannel.unbind?.("message-notification", handleMessageNotif);
     };
-  }, [currentUserId, refetchConversations, queryClient, refetchMessages]);
+  }, [currentUserId, queryClient]);
 
   return {
     conversations,

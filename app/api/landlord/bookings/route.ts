@@ -5,6 +5,10 @@ import {
   updateBookingStatus,
 } from "@/services/landlord/bookings";
 
+const isNextRedirectError = (error: unknown): boolean => {
+  return typeof (error as any)?.digest === "string" && (error as any).digest.startsWith("NEXT_REDIRECT");
+};
+
 export async function GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams;
@@ -30,6 +34,9 @@ export async function GET(request: NextRequest) {
       data: result,
     });
   } catch (error) {
+    if (isNextRedirectError(error)) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
     console.error("Error fetching bookings:", error);
     return NextResponse.json(
       {
@@ -76,6 +83,9 @@ export async function PUT(request: NextRequest) {
       data: result,
     });
   } catch (error) {
+    if (isNextRedirectError(error)) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
     console.error("Error updating booking status:", error);
     return NextResponse.json(
       {
@@ -102,14 +112,32 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
+    // Optional explicit state (`isArchived` query or JSON body) for idempotent archive/restore
+    const isArchivedParam = searchParams.get("isArchived");
+    let targetArchived: boolean | undefined =
+      isArchivedParam === "true" ? true : isArchivedParam === "false" ? false : undefined;
+    if (targetArchived === undefined) {
+      try {
+        const body = await request.json();
+        if (typeof body?.isArchived === "boolean") {
+          targetArchived = body.isArchived;
+        }
+      } catch {
+        // Optional body — fallback to toggle behavior
+      }
+    }
+
     const { toggleReservationArchive } = await import("@/services/landlord/bookings");
-    const result = await toggleReservationArchive(bookingId);
+    const result = await toggleReservationArchive(bookingId, targetArchived);
 
     return NextResponse.json({
       success: true,
       data: result,
     });
   } catch (error) {
+    if (isNextRedirectError(error)) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
     console.error("Error toggling booking archive status:", error);
     return NextResponse.json(
       {

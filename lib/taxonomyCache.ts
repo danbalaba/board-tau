@@ -35,6 +35,7 @@ function safeRemoveStorage(key: string): void {
 }
 
 const memoryCache: Record<string, TaxonomyCacheEntry> = {};
+const inFlightRequests = new Map<string, Promise<TaxonomyCacheEntry | null>>();
 
 export function notifySearchTaxonomyUpdated(detail?: any) {
   if (typeof window !== "undefined") {
@@ -63,58 +64,75 @@ if (typeof window !== "undefined") {
 export async function fetchTaxonomyData(type: string, forceFresh = false): Promise<TaxonomyCacheEntry> {
   const now = Date.now();
   const syncData = getTaxonomyDataSync(type);
+  const hasValidData = Boolean(
+    syncData && (syncData.attributes.length > 0 || syncData.subGroups.length > 0)
+  );
+  const isFresh = Boolean(syncData && now - syncData.timestamp < CACHE_TTL_MS);
 
-  const revalidate = async () => {
-    try {
-      const [attrRes, sgRes] = await Promise.all([
-        axios.get(`/api/admin/attributes?type=${type}&t=${Date.now()}`),
-        axios.get(`/api/admin/sub-groups?type=${type}&t=${Date.now()}`),
-      ]);
+  // Enforce TTL: never hit the network if cached taxonomy is still fresh
+  if (!forceFresh && hasValidData && isFresh && syncData) {
+    return syncData;
+  }
 
-      const freshAttrs = attrRes.data?.data || [];
-      const freshSubGroups = sgRes.data?.data || [];
-      const entry: TaxonomyCacheEntry = {
-        attributes: freshAttrs,
-        subGroups: freshSubGroups,
-        timestamp: Date.now(),
-      };
+  const revalidate = async (): Promise<TaxonomyCacheEntry | null> => {
+    const inflightKey = `${type}:${forceFresh ? "fresh" : "bg"}`;
+    const existing = inFlightRequests.get(inflightKey);
+    if (existing) return existing;
 
-      const prevEntry = memoryCache[type] || safeGetStorage<TaxonomyCacheEntry>(STORAGE_PREFIX + type);
-      const hasChanged =
-        !prevEntry ||
-        JSON.stringify(prevEntry.attributes) !== JSON.stringify(freshAttrs) ||
-        JSON.stringify(prevEntry.subGroups) !== JSON.stringify(freshSubGroups);
+    const promise = (async () => {
+      try {
+        const [attrRes, sgRes] = await Promise.all([
+          axios.get(`/api/admin/attributes?type=${encodeURIComponent(type)}`),
+          axios.get(`/api/admin/sub-groups?type=${encodeURIComponent(type)}`),
+        ]);
 
-      if (freshAttrs.length > 0 || freshSubGroups.length > 0) {
-        memoryCache[type] = entry;
-        safeSetStorage(STORAGE_PREFIX + type, entry);
+        const freshAttrs = attrRes.data?.data || [];
+        const freshSubGroups = sgRes.data?.data || [];
+        const entry: TaxonomyCacheEntry = {
+          attributes: freshAttrs,
+          subGroups: freshSubGroups,
+          timestamp: Date.now(),
+        };
+
+        const prevEntry = memoryCache[type] || safeGetStorage<TaxonomyCacheEntry>(STORAGE_PREFIX + type);
+        const hasChanged =
+          !prevEntry ||
+          JSON.stringify(prevEntry.attributes) !== JSON.stringify(freshAttrs) ||
+          JSON.stringify(prevEntry.subGroups) !== JSON.stringify(freshSubGroups);
+
+        if (freshAttrs.length > 0 || freshSubGroups.length > 0) {
+          memoryCache[type] = entry;
+          safeSetStorage(STORAGE_PREFIX + type, entry);
+        }
+
+        if (hasChanged) {
+          notifySearchTaxonomyUpdated({ type, entry });
+        }
+
+        return entry;
+      } catch (err) {
+        console.warn(`[TaxonomyCache] Background revalidation failed for ${type}`, err);
+        return null;
+      } finally {
+        inFlightRequests.delete(inflightKey);
       }
+    })();
 
-      if (hasChanged) {
-        notifySearchTaxonomyUpdated({ type, entry });
-      }
-
-      return entry;
-    } catch (err) {
-      console.warn(`[TaxonomyCache] Background revalidation failed for ${type}`, err);
-    }
-    return null;
+    inFlightRequests.set(inflightKey, promise);
+    return promise;
   };
 
   if (forceFresh) {
     const fresh = await revalidate();
     if (fresh) return fresh;
-  } else {
-    // Initiate background revalidation so admin edits update tenant UI immediately
-    revalidate();
-  }
-
-  if (syncData && (syncData.attributes.length > 0 || syncData.subGroups.length > 0)) {
+  } else if (hasValidData && syncData) {
+    // Stale-while-revalidate: serve stale cache immediately and refresh once in background
+    void revalidate();
     return syncData;
   }
 
   const fresh = await revalidate();
-  return fresh || { attributes: [], subGroups: [], timestamp: now };
+  return fresh || syncData || { attributes: [], subGroups: [], timestamp: now };
 }
 
 /**

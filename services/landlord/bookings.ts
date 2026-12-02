@@ -380,7 +380,7 @@ export const updateBookingStatus = async (
   return updatedBooking;
 };
 
-export const toggleReservationArchive = async (bookingId: string) => {
+export const toggleReservationArchive = async (bookingId: string, targetArchived?: boolean) => {
   const landlord = await requireLandlord();
 
   const booking = await db.reservation.findFirst({
@@ -396,10 +396,12 @@ export const toggleReservationArchive = async (bookingId: string) => {
     throw new Error("Booking not found");
   }
 
+  const nextArchived = typeof targetArchived === "boolean" ? targetArchived : !booking.isArchived;
+
   const updatedBooking = await db.reservation.update({
     where: { id: bookingId },
     data: {
-      isArchived: !booking.isArchived,
+      isArchived: nextArchived,
     },
   });
 

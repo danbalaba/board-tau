@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { cache } from '@/lib/redis';
 import { ApiResponseFormatter } from '@/lib/api-response';
 import { PrismaErrorHandler } from '@/lib/prisma-error-handler';
 import { getServerSession } from 'next-auth';
@@ -21,6 +22,14 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get('propertyId');
     const range = searchParams.get('range') || '30d';
+
+    const cacheKey = `admin:properties:performance:${propertyId || 'all'}:${range}`;
+    const cached = await cache.get(cacheKey);
+    if (cached) {
+      return NextResponse.json(
+        ApiResponseFormatter.success(cached, 'Property performance fetched successfully (cached)')
+      );
+    }
 
     // Calculate date range
     const now = new Date();
@@ -49,28 +58,36 @@ export async function GET(req: NextRequest) {
       where.listingId = propertyId;
     }
 
-    // Fetch performance data
-    const [reservations, reviews, revenue, occupancyData] = await Promise.all([
-      // Reservations
+    // Fetch performance data with narrow projections (eliminates full document scans & redundant aggregate)
+    const [reservations, reviewStats, occupancyData] = await Promise.all([
       db.reservation.findMany({
         where,
-        include: { listing: true },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          createdAt: true,
+          startDate: true,
+          endDate: true,
+          status: true,
+          paymentStatus: true,
+          totalPrice: true,
+          durationInDays: true,
+          user: { select: { name: true, email: true, phoneNumber: true } },
+          listing: { select: { title: true } },
+        },
       }),
-      // Reviews
-      db.review.findMany({
+      db.review.aggregate({
         where,
-        include: { listing: true },
+        _count: { id: true },
+        _avg: { rating: true },
       }),
-      // Revenue
-      db.reservation.aggregate({
-        where: { ...where, paymentStatus: 'PAID' },
-        _sum: { totalPrice: true },
-      }),
-      // Occupancy data (simplified)
       db.listing.findMany({
         where: propertyId ? { id: propertyId } : {},
-        include: {
-          rooms: true,
+        select: {
+          id: true,
+          title: true,
+          price: true,
+          rooms: { select: { id: true } },
           reservations: {
             where: {
               status: 'RESERVED',
@@ -79,6 +96,7 @@ export async function GET(req: NextRequest) {
                 { startDate: { gte: startDate, lte: now } },
               ],
             },
+            select: { id: true },
           },
         },
       }),
@@ -86,11 +104,12 @@ export async function GET(req: NextRequest) {
 
     // Calculate performance metrics
     const totalReservations = reservations.length;
-    const totalReviews = reviews.length;
-    const averageRating = reviews.length > 0
-      ? reviews.reduce((sum: any, review: any) => sum + review.rating, 0) / reviews.length
-      : 0;
-    const totalRevenue = revenue._sum.totalPrice || 0;
+    const totalReviews = reviewStats._count.id || 0;
+    const averageRating = reviewStats._avg.rating || 0;
+    const totalRevenue = (reservations as any[]).reduce(
+      (sum, res) => (res.paymentStatus === 'PAID' ? sum + (res.totalPrice || 0) : sum),
+      0
+    );
 
     // Calculate daily revenue trends
     const revenueMap = new Map<string, { revenue: number, bookings: number }>();
@@ -196,7 +215,7 @@ export async function GET(req: NextRequest) {
         id: res.id,
         guest: res.user?.name || 'Unknown',
         email: res.user?.email || 'N/A',
-        phone: res.user?.phone || 'N/A',
+        phone: res.user?.phoneNumber || 'N/A',
         property: res.listing?.title || 'Unknown',
         checkIn: res.startDate.toISOString().split('T')[0],
         checkOut: res.endDate.toISOString().split('T')[0],
@@ -205,6 +224,8 @@ export async function GET(req: NextRequest) {
       })),
       pricingRecommendations
     };
+
+    await cache.set(cacheKey, performanceData, 60);
 
     return NextResponse.json(
       ApiResponseFormatter.success(performanceData, 'Property performance fetched successfully')
