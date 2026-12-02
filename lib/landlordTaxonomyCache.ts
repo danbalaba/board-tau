@@ -110,49 +110,56 @@ export function getSyncColleges() {
   return taxonomyCache.colleges;
 }
 
+const inFlightLandlordTaxonomy = new Map<string, Promise<any>>();
+
 /**
  * 🏢 Fetches or retrieves cached property types.
- * Instant return from cache + background revalidation if stale.
+ * Respects TTL & deduplicates concurrent fetches (no ?t= cache buster).
  */
-export async function getCachedPropertyTypes() {
+export async function getCachedPropertyTypes(forceFresh = false) {
   const current = getSyncPropertyTypes();
   const isFresh = (Date.now() - taxonomyCache.timestamp) < CACHE_TTL_MS;
 
-  if (current && current.length > 0 && isFresh) {
+  if (!forceFresh && current && current.length > 0 && isFresh) {
     return current;
   }
 
-  if (current && current.length > 0) {
-    // Revalidate in background
-    axios.get(`/api/property-types?t=${Date.now()}`).then(res => {
-      let types: any[] = [];
-      if (Array.isArray(res.data) && res.data.length > 0) types = res.data;
-      else if (res.data?.data && Array.isArray(res.data.data)) types = res.data.data;
-      if (types.length > 0) {
-        taxonomyCache.propertyTypes = types;
-        safeSetStorage(STORAGE_KEYS.PROPERTY_TYPES, types);
-      }
-    }).catch(err => console.warn("[LandlordTaxonomyCache] Background revalidation failed for propertyTypes", err));
+  const fetchFresh = () => {
+    const existing = inFlightLandlordTaxonomy.get('propertyTypes');
+    if (existing) return existing;
+    const req = axios
+      .get('/api/property-types')
+      .then((res) => {
+        let types: any[] = [];
+        if (Array.isArray(res.data) && res.data.length > 0) types = res.data;
+        else if (res.data?.data && Array.isArray(res.data.data)) types = res.data.data;
+        if (types.length > 0) {
+          taxonomyCache.propertyTypes = types;
+          taxonomyCache.timestamp = Date.now();
+          safeSetStorage(STORAGE_KEYS.PROPERTY_TYPES, types);
+          safeSetStorage(STORAGE_KEYS.TIMESTAMP, taxonomyCache.timestamp);
+          return types;
+        }
+        return null;
+      })
+      .catch((err) => {
+        console.warn("[LandlordTaxonomyCache] Failed fetching property types from API", err);
+        return null;
+      })
+      .finally(() => {
+        inFlightLandlordTaxonomy.delete('propertyTypes');
+      });
+    inFlightLandlordTaxonomy.set('propertyTypes', req);
+    return req;
+  };
 
+  if (!forceFresh && current && current.length > 0) {
+    void fetchFresh();
     return current;
   }
 
-  try {
-    const res = await axios.get(`/api/property-types?t=${Date.now()}`);
-    let types: any[] = [];
-    if (Array.isArray(res.data) && res.data.length > 0) types = res.data;
-    else if (res.data?.data && Array.isArray(res.data.data)) types = res.data.data;
-    if (types.length > 0) {
-      taxonomyCache.propertyTypes = types;
-      taxonomyCache.timestamp = Date.now();
-      safeSetStorage(STORAGE_KEYS.PROPERTY_TYPES, types);
-      safeSetStorage(STORAGE_KEYS.TIMESTAMP, taxonomyCache.timestamp);
-      return types;
-    }
-  } catch (err) {
-    console.warn("[LandlordTaxonomyCache] Failed fetching property types from API", err);
-  }
-  return current || null;
+  const fresh = await fetchFresh();
+  return fresh || current || null;
 }
 
 export function notifyTaxonomyUpdated(detail?: any) {
@@ -163,40 +170,52 @@ export function notifyTaxonomyUpdated(detail?: any) {
 
 /**
  * ⚡ Fetches or retrieves cached dynamic attributes.
- * Instant return from cache + background revalidation against live DB API.
+ * Enforces TTL + single-flight dedup (no cache-busting query params).
  */
 export async function getCachedAttributes(forceFresh = false) {
   const current = getSyncAttributes();
+  const isFresh = (Date.now() - taxonomyCache.timestamp) < CACHE_TTL_MS;
+
+  if (!forceFresh && current && current.length > 0 && isFresh) {
+    return current;
+  }
 
   const revalidate = async () => {
-    try {
-      const res = await axios.get(`/api/admin/attributes?t=${Date.now()}`);
-      const attrs = res.data?.data;
-      if (Array.isArray(attrs) && attrs.length > 0) {
-        const hasChanged = JSON.stringify(attrs) !== JSON.stringify(taxonomyCache.attributes);
-        taxonomyCache.attributes = attrs;
-        taxonomyCache.timestamp = Date.now();
-        safeSetStorage(STORAGE_KEYS.ATTRIBUTES, attrs);
-        safeSetStorage(STORAGE_KEYS.TIMESTAMP, taxonomyCache.timestamp);
-        if (hasChanged) {
-          notifyTaxonomyUpdated({ attributes: attrs });
+    const existing = inFlightLandlordTaxonomy.get('attributes');
+    if (existing) return existing;
+    const req = axios
+      .get('/api/admin/attributes')
+      .then((res) => {
+        const attrs = res.data?.data;
+        if (Array.isArray(attrs) && attrs.length > 0) {
+          const hasChanged = JSON.stringify(attrs) !== JSON.stringify(taxonomyCache.attributes);
+          taxonomyCache.attributes = attrs;
+          taxonomyCache.timestamp = Date.now();
+          safeSetStorage(STORAGE_KEYS.ATTRIBUTES, attrs);
+          safeSetStorage(STORAGE_KEYS.TIMESTAMP, taxonomyCache.timestamp);
+          if (hasChanged) {
+            notifyTaxonomyUpdated({ attributes: attrs });
+          }
+          return attrs;
         }
-        return attrs;
-      }
-    } catch (err) {
-      console.warn("[LandlordTaxonomyCache] Background revalidation failed for attributes", err);
-    }
-    return null;
+        return null;
+      })
+      .catch((err) => {
+        console.warn("[LandlordTaxonomyCache] Background revalidation failed for attributes", err);
+        return null;
+      })
+      .finally(() => {
+        inFlightLandlordTaxonomy.delete('attributes');
+      });
+    inFlightLandlordTaxonomy.set('attributes', req);
+    return req;
   };
 
   if (forceFresh) {
     const fresh = await revalidate();
     if (fresh) return fresh;
-  } else {
-    revalidate();
-  }
-
-  if (current && current.length > 0) {
+  } else if (current && current.length > 0) {
+    void revalidate();
     return current;
   }
 
@@ -206,40 +225,52 @@ export async function getCachedAttributes(forceFresh = false) {
 
 /**
  * 🏷️ Fetches or retrieves cached attribute sub-groups.
- * Instant return from cache + background revalidation against live DB API.
+ * Enforces TTL + single-flight dedup (no cache-busting query params).
  */
 export async function getCachedSubGroups(forceFresh = false) {
   const current = getSyncSubGroups();
+  const isFresh = (Date.now() - taxonomyCache.timestamp) < CACHE_TTL_MS;
+
+  if (!forceFresh && current && current.length > 0 && isFresh) {
+    return current;
+  }
 
   const revalidate = async () => {
-    try {
-      const res = await axios.get(`/api/admin/sub-groups?t=${Date.now()}`);
-      const sgs = res.data?.data;
-      if (Array.isArray(sgs) && sgs.length > 0) {
-        const hasChanged = JSON.stringify(sgs) !== JSON.stringify(taxonomyCache.subGroups);
-        taxonomyCache.subGroups = sgs;
-        taxonomyCache.timestamp = Date.now();
-        safeSetStorage(STORAGE_KEYS.SUB_GROUPS, sgs);
-        safeSetStorage(STORAGE_KEYS.TIMESTAMP, taxonomyCache.timestamp);
-        if (hasChanged) {
-          notifyTaxonomyUpdated({ subGroups: sgs });
+    const existing = inFlightLandlordTaxonomy.get('subGroups');
+    if (existing) return existing;
+    const req = axios
+      .get('/api/admin/sub-groups')
+      .then((res) => {
+        const sgs = res.data?.data;
+        if (Array.isArray(sgs) && sgs.length > 0) {
+          const hasChanged = JSON.stringify(sgs) !== JSON.stringify(taxonomyCache.subGroups);
+          taxonomyCache.subGroups = sgs;
+          taxonomyCache.timestamp = Date.now();
+          safeSetStorage(STORAGE_KEYS.SUB_GROUPS, sgs);
+          safeSetStorage(STORAGE_KEYS.TIMESTAMP, taxonomyCache.timestamp);
+          if (hasChanged) {
+            notifyTaxonomyUpdated({ subGroups: sgs });
+          }
+          return sgs;
         }
-        return sgs;
-      }
-    } catch (err) {
-      console.warn("[LandlordTaxonomyCache] Background revalidation failed for subGroups", err);
-    }
-    return null;
+        return null;
+      })
+      .catch((err) => {
+        console.warn("[LandlordTaxonomyCache] Background revalidation failed for subGroups", err);
+        return null;
+      })
+      .finally(() => {
+        inFlightLandlordTaxonomy.delete('subGroups');
+      });
+    inFlightLandlordTaxonomy.set('subGroups', req);
+    return req;
   };
 
   if (forceFresh) {
     const fresh = await revalidate();
     if (fresh) return fresh;
-  } else {
-    revalidate();
-  }
-
-  if (current && current.length > 0) {
+  } else if (current && current.length > 0) {
+    void revalidate();
     return current;
   }
 
@@ -249,37 +280,51 @@ export async function getCachedSubGroups(forceFresh = false) {
 
 /**
  * 🎓 Fetches or retrieves cached campus colleges.
- * Instant return from cache + background revalidation against live API.
+ * Enforces TTL + single-flight dedup (no cache-busting query params).
  */
 export async function getCachedColleges(forceFresh = false) {
   const current = getSyncColleges();
+  const isFresh = (Date.now() - taxonomyCache.timestamp) < CACHE_TTL_MS;
+
+  if (!forceFresh && current && current.length > 0 && isFresh) {
+    return current;
+  }
 
   const revalidate = async () => {
-    try {
-      const res = await axios.get(`/api/colleges?t=${Date.now()}`);
-      if (Array.isArray(res.data)) {
-        const hasChanged = JSON.stringify(res.data) !== JSON.stringify(taxonomyCache.colleges);
-        taxonomyCache.colleges = res.data;
-        safeSetStorage(STORAGE_KEYS.COLLEGES, res.data);
-        if (hasChanged) {
-          notifyTaxonomyUpdated({ colleges: res.data });
+    const existing = inFlightLandlordTaxonomy.get('colleges');
+    if (existing) return existing;
+    const req = axios
+      .get('/api/colleges')
+      .then((res) => {
+        if (Array.isArray(res.data)) {
+          const hasChanged = JSON.stringify(res.data) !== JSON.stringify(taxonomyCache.colleges);
+          taxonomyCache.colleges = res.data;
+          taxonomyCache.timestamp = Date.now();
+          safeSetStorage(STORAGE_KEYS.COLLEGES, res.data);
+          safeSetStorage(STORAGE_KEYS.TIMESTAMP, taxonomyCache.timestamp);
+          if (hasChanged) {
+            notifyTaxonomyUpdated({ colleges: res.data });
+          }
+          return res.data;
         }
-        return res.data;
-      }
-    } catch (err) {
-      console.warn("[LandlordTaxonomyCache] Background revalidation failed for colleges", err);
-    }
-    return null;
+        return null;
+      })
+      .catch((err) => {
+        console.warn("[LandlordTaxonomyCache] Background revalidation failed for colleges", err);
+        return null;
+      })
+      .finally(() => {
+        inFlightLandlordTaxonomy.delete('colleges');
+      });
+    inFlightLandlordTaxonomy.set('colleges', req);
+    return req;
   };
 
   if (forceFresh) {
     const fresh = await revalidate();
     if (fresh) return fresh;
-  } else {
-    revalidate();
-  }
-
-  if (current && current.length > 0) {
+  } else if (current && current.length > 0) {
+    void revalidate();
     return current;
   }
 
@@ -309,13 +354,13 @@ export async function getCachedRoomTypes(propertyTypeId?: string, forceFresh = f
   }
 
   try {
-    const timestamp = Date.now();
-    const query = new URLSearchParams({ t: timestamp.toString() });
+    const query = new URLSearchParams();
     if (propertyTypeId && propertyTypeId !== 'ALL') {
       query.set('propertyTypeId', propertyTypeId);
     }
 
-    const res = await axios.get(`/api/room-types?${query.toString()}`);
+    const qs = query.toString();
+    const res = await axios.get(qs ? `/api/room-types?${qs}` : '/api/room-types');
     if (res.data?.data && Array.isArray(res.data.data)) {
       const options = res.data.data
         .filter((rt: any) => rt.isActive !== false)

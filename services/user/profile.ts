@@ -1,8 +1,8 @@
 import { db } from "@/lib/db";
 import { Role } from "@prisma/client";
 import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
-import { sanitizeInput } from "@/lib/validators";
+import { authOptions, invalidateUserAuthCache } from "@/lib/auth";
+import { sanitizeInput, validatePassword } from "@/lib/validators";
 import { isForbiddenPassword } from "@/lib/password-blacklist";
 import bcrypt from 'bcryptjs';
 import { sendPasswordChangeEmail } from "@/services/email/notifications";
@@ -110,6 +110,7 @@ export async function updateUserProfile(data: Partial<UserProfile>): Promise<Use
     },
   });
 
+  await invalidateUserAuthCache(updatedUser.id);
   return updatedUser as UserProfile;
 }
 
@@ -151,6 +152,11 @@ export async function changeUserPassword(oldPassword: string, newPassword: strin
     }
   }
 
+
+  const passwordError = validatePassword(newPassword);
+  if (passwordError) {
+    throw new Error(passwordError);
+  }
 
   // 🛡️ Blacklist check on server
   if (isForbiddenPassword(newPassword)) {
@@ -201,6 +207,7 @@ export async function changeUserPassword(oldPassword: string, newPassword: strin
       passwordHistory: updatedHistory,
     },
   });
+  await invalidateUserAuthCache(user.id);
 
   // Send Security Notification Email
   await sendPasswordChangeEmail({

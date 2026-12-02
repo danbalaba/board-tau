@@ -113,23 +113,42 @@ export async function createLandlordRoom(data: any) {
     throw new Error('Property not found or unauthorized');
   }
 
+  const trimmedName = String(data.name || '').trim();
+  if (!trimmedName) {
+    throw new Error('Room name is required');
+  }
+
+  // Prevent duplicate active room names in the same property (guards slow-network double clicks)
+  const existingRoom = await db.room.findFirst({
+    where: {
+      listingId: data.listingId,
+      name: { equals: trimmedName, mode: 'insensitive' },
+      isArchived: false,
+    },
+    select: { id: true },
+  });
+
+  if (existingRoom) {
+    throw new Error(`A room named "${trimmedName}" already exists in this property.`);
+  }
+
   const imageUrls: string[] = Array.isArray(data.images) ? data.images : [];
 
-  // Resolve dynamic attribute IDs for room attribute links safely
-  const resolvedAttributeIds: string[] = [];
+  // Resolve dynamic attribute IDs for room attribute links safely (using upsert to avoid P2002 race)
+  const resolvedAttributeIds = new Set<string>();
   if (Array.isArray(data.amenities) && data.amenities.length > 0) {
     for (const item of data.amenities) {
       if (!item) continue;
       const strVal = String(item).trim();
-      
-      // Try finding by ID
-      const byId = await db.dynamicAttribute.findUnique({ where: { id: strVal } });
-      if (byId) {
-        resolvedAttributeIds.push(byId.id);
-        continue;
+
+      if (/^[0-9a-fA-F]{24}$/.test(strVal)) {
+        const byId = await db.dynamicAttribute.findUnique({ where: { id: strVal } });
+        if (byId) {
+          resolvedAttributeIds.add(byId.id);
+          continue;
+        }
       }
 
-      // Try finding by name
       let cleanName = strVal;
       let iconName = "HelpCircle";
       if (strVal.includes("||")) {
@@ -138,30 +157,25 @@ export async function createLandlordRoom(data: any) {
         [cleanName, iconName] = strVal.split("|").map((s) => s.trim());
       }
 
-      const byName = await db.dynamicAttribute.findFirst({ where: { name: cleanName } });
-      if (byName) {
-        resolvedAttributeIds.push(byName.id);
-        continue;
-      }
-
-      // Upsert custom room amenity attribute
-      const newAttr = await db.dynamicAttribute.create({
-        data: {
+      const upsertedAttr = await db.dynamicAttribute.upsert({
+        where: { name: cleanName },
+        update: {},
+        create: {
           name: cleanName,
           icon: iconName || "HelpCircle",
           type: "ROOM_AMENITY",
           isActive: true,
-          description: ""
-        }
+          description: "",
+        },
       });
-      resolvedAttributeIds.push(newAttr.id);
+      resolvedAttributeIds.add(upsertedAttr.id);
     }
   }
 
   const room = await db.room.create({
     data: {
       listingId: data.listingId,
-      name: data.name,
+      name: trimmedName,
       description: data.description || "",
       roomTypeDefinitionId: data.roomType,
       bathroomArrangement: data.bathroomArrangement || "PRIVATE_CR",
@@ -175,7 +189,7 @@ export async function createLandlordRoom(data: any) {
       status: Number(data.availableSlots) === 0 ? 'FULL' : 'AVAILABLE',
       amenityNames: data.amenities || [],
       roomLinks: {
-        create: resolvedAttributeIds.map((attrId: string) => ({
+        create: Array.from(resolvedAttributeIds).map((attrId: string) => ({
           attributeId: attrId
         }))
       }

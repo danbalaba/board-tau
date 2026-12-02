@@ -1,11 +1,13 @@
 import React from "react";
 import { db as prisma } from "@/lib/db";
 import { notFound, redirect } from "next/navigation";
-import { decryptEntityId, decryptReportToken } from "@/lib/encryption";
+import { decryptEntityIdStrict, decryptReportToken } from "@/lib/encryption";
 import { CheckCircle2, XCircle, AlertTriangle, ShieldAlert, AlertOctagon, User, Calendar, MapPin, Search, ShieldCheck, ArrowLeft, Home, Building2, Users, Award } from "lucide-react";
 import Link from "next/link";
 import SafeImage from "@/components/common/SafeImage";
 import ReportVerificationViewer from "@/components/verify/ReportVerificationViewer";
+
+export const dynamic = "force-dynamic";
 
 export const metadata = {
   title: "Boarding Pass Verification | BoardTAU",
@@ -25,11 +27,11 @@ export default async function VerifyPage({ params }: VerifyPageProps) {
     return notFound();
   }
 
-  // Backwards compatibility guard: Check if this is a reservation pass token
-  const possibleReservationId = decryptEntityId(id);
-  if (/^[0-9a-fA-F]{24}$/.test(possibleReservationId)) {
+  // Backwards compatibility guard: Check if this is an encrypted reservation pass token
+  const reservationTokenResult = decryptEntityIdStrict(id);
+  if (!reservationTokenResult.isTampered && reservationTokenResult.id && /^[0-9a-fA-F]{24}$/.test(reservationTokenResult.id)) {
     const isReservation = await prisma.reservation.findUnique({
-      where: { id: possibleReservationId },
+      where: { id: reservationTokenResult.id },
       select: { id: true },
     });
     if (isReservation) {
@@ -134,8 +136,8 @@ export default async function VerifyPage({ params }: VerifyPageProps) {
     );
   }
 
-  const realId = decryptEntityId(id);
-  const targetReportId = tokenResult.reportId || realId || id;
+  const realId = reservationTokenResult.isTampered ? "" : (reservationTokenResult.id || "");
+  const targetReportId = tokenResult.reportId || "";
   const isValidObjectId = /^[0-9a-fA-F]{24}$/.test(realId);
 
   // Fetch only necessary non-sensitive data if realId is a valid MongoDB ObjectId
@@ -182,10 +184,10 @@ export default async function VerifyPage({ params }: VerifyPageProps) {
     : null;
 
   let reportLog: any = null;
-  if (!reservation) {
+  if (!reservation && targetReportId) {
     reportLog = await prisma.adminActivityLog.findFirst({
       where: {
-        entityId: { in: [id, realId, targetReportId].filter(Boolean) }
+        entityId: targetReportId,
       },
       include: {
         admin: {
@@ -200,29 +202,9 @@ export default async function VerifyPage({ params }: VerifyPageProps) {
         createdAt: 'desc'
       }
     });
-
-    if (!reportLog) {
-      reportLog = await prisma.adminActivityLog.findFirst({
-        where: {
-          action: 'GENERATED_SUMMARY_REPORT'
-        },
-        include: {
-          admin: {
-            select: {
-              name: true,
-              email: true,
-              role: true
-            }
-          }
-        },
-        orderBy: {
-          createdAt: 'desc'
-        }
-      });
-    }
   }
 
-  if (!reservation && (reportLog || id.startsWith('BTAU-'))) {
+  if (!reservation && reportLog) {
     let detailsObj: any = {};
     if (reportLog?.details) {
       try {

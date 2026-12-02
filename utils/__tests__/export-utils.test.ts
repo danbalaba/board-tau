@@ -27,34 +27,34 @@ describe('export-utils', () => {
     author: 'Admin',
   };
 
-  it('exportToExcel exports with metadata', () => {
-    exportToExcel([{ id: 1, name: 'Test' }], 'test', 'Sheet1', metadata);
+  it('exportToExcel exports with metadata', async () => {
+    await exportToExcel([{ id: 1, name: 'Test' }], 'test', 'Sheet1', metadata);
     expect(XLSX.utils.book_new).toHaveBeenCalled();
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalled();
     expect(XLSX.utils.json_to_sheet).toHaveBeenCalled();
     expect(XLSX.writeFile).toHaveBeenCalledWith(expect.any(Object), 'test.xlsx');
   });
 
-  it('exportToExcel exports without metadata', () => {
-    exportToExcel([{ id: 1, name: 'Test' }], 'test');
+  it('exportToExcel exports without metadata', async () => {
+    await exportToExcel([{ id: 1, name: 'Test' }], 'test');
     expect(XLSX.utils.json_to_sheet).toHaveBeenCalled();
     expect(XLSX.writeFile).toHaveBeenCalledWith(expect.any(Object), 'test.xlsx');
   });
 
-  it('exportToCSV exports with metadata', () => {
+  it('exportToCSV exports with metadata', async () => {
     const clickMock = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
-    exportToCSV([{ id: 1, name: 'Test' }], 'test', metadata);
+    await exportToCSV([{ id: 1, name: 'Test' }], 'test', metadata);
     expect(XLSX.utils.json_to_sheet).toHaveBeenCalled();
     expect(XLSX.utils.sheet_to_csv).toHaveBeenCalled();
     expect(clickMock).toHaveBeenCalled();
     clickMock.mockRestore();
   });
 
-  it('exportToCSV exports without metadata', () => {
+  it('exportToCSV exports without metadata', async () => {
     const clickMock = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
-    exportToCSV([{ id: 1, name: 'Test' }], 'test');
+    await exportToCSV([{ id: 1, name: 'Test' }], 'test');
     expect(XLSX.utils.sheet_to_csv).toHaveBeenCalled();
     clickMock.mockRestore();
   });

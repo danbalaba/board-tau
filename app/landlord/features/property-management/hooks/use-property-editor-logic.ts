@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useTransition } from 'react';
+import { useState, useEffect, useTransition, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { z } from 'zod';
@@ -286,9 +286,13 @@ export function usePropertyEditorLogic(initialData: any) {
     throw lastErr;
   };
 
+  const submittingRef = useRef(false);
+
   const handleSubmitForm = () => {
+    if (submittingRef.current || isPending || updatePropertyMutation.isPending) return;
     setHasSubmitted(true);
     if (!validate()) return;
+    submittingRef.current = true;
     setIsDirty(false); 
     setHistory([]); 
     
@@ -313,6 +317,8 @@ export function usePropertyEditorLogic(initialData: any) {
       } catch (error) {
         console.error("Submission error:", error);
         // Error is caught here, preventing the global error boundary crash
+      } finally {
+        submittingRef.current = false;
       }
     });
   };

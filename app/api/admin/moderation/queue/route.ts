@@ -23,10 +23,10 @@ export async function GET(req: NextRequest) {
       { status: 403 }
     );
 
-    // Parse query parameters
+    // Parse and bound query parameters
     const { searchParams } = new URL(req.url);
-    const page = parseInt(searchParams.get('page') || '1');
-    const perPage = parseInt(searchParams.get('perPage') || '10');
+    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+    const perPage = Math.min(100, Math.max(1, parseInt(searchParams.get('perPage') || '10', 10) || 10));
     const entityType = searchParams.get('entityType') || '';
     const range = searchParams.get('range') || '30d';
 
@@ -37,6 +37,8 @@ export async function GET(req: NextRequest) {
 
     // Calculate pagination
     const skip = (page - 1) * perPage;
+    // Taking top (skip + perPage) from each collection is mathematically exact for merged top-K slice
+    const perCollectionTake = Math.min(skip + perPage, 500);
 
     // Build query conditions
     const where: any = { status: 'pending' };
@@ -46,13 +48,23 @@ export async function GET(req: NextRequest) {
 
     // Fetch pending items with count
     const [pendingItems, counts, recentLogs] = await Promise.all([
-      // Fetch all pending moderation items from different models
+      // Fetch pending moderation items from different models (bounded to prevent full collection scans)
       (async () => {
+        const SAFE_QUEUE_USER_SELECT = {
+          id: true,
+          name: true,
+          email: true,
+          image: true,
+          role: true,
+          phoneNumber: true,
+        } as const;
+
         const [hostApplications, listings, reviews] = await Promise.all([
           db.hostApplication.findMany({
             where: { status: 'pending' },
-            include: { user: true },
+            include: { user: { select: SAFE_QUEUE_USER_SELECT } },
             orderBy: { createdAt: 'desc' },
+            take: perCollectionTake,
           }).then((items: any) => items.map((item: any) => ({
             id: item.id,
             entityType: 'hostApplication',
@@ -65,15 +77,16 @@ export async function GET(req: NextRequest) {
             isArchived: Boolean(item.isArchived || item.isAdminArchived),
             meta: {
               email: item.user?.email,
-              phone: item.user?.phone,
+              phone: item.user?.phoneNumber || item.user?.phone,
               governmentIdType: item.governmentIdType || 'Government ID',
               isArchived: Boolean(item.isArchived || item.isAdminArchived),
             }
           }))),
           db.listing.findMany({
             where: { status: 'PENDING' },
-            include: { user: true, propertyType: true },
+            include: { user: { select: SAFE_QUEUE_USER_SELECT }, propertyType: { select: { name: true } } },
             orderBy: { createdAt: 'desc' },
+            take: perCollectionTake,
           }).then((items: any) => items.map((item: any) => ({
             id: item.id,
             entityType: 'listing',
@@ -93,8 +106,9 @@ export async function GET(req: NextRequest) {
           }))),
           db.review.findMany({
             where: { status: 'pending' },
-            include: { user: true, listing: true },
+            include: { user: { select: SAFE_QUEUE_USER_SELECT }, listing: { select: { title: true } } },
             orderBy: { createdAt: 'desc' },
+            take: perCollectionTake,
           }).then((items: any) => items.map((item: any) => ({
             id: item.id,
             entityType: 'review',

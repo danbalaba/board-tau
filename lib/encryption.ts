@@ -6,47 +6,52 @@ const IV_LENGTH = 16;
 // 1. Database Message Encryption Key (Server-Only)
 function getEncryptionKey(): Buffer {
   const hex = process.env.MESSAGE_ENCRYPTION_KEY;
-  if (hex && hex.length === 64) {
+  if (hex && hex.length === 64 && /^[0-9a-fA-F]{64}$/.test(hex)) {
     return Buffer.from(hex, 'hex');
   }
-  const secret = hex || process.env.NEXTAUTH_SECRET || 'boardtau-db-message-secret';
+  const secret = hex || process.env.NEXTAUTH_SECRET;
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('CRITICAL SECURITY ERROR: MESSAGE_ENCRYPTION_KEY or NEXTAUTH_SECRET must be configured in production.');
+    }
+    return crypto.createHash('sha256').update('boardtau-dev-message-secret').digest();
+  }
   return crypto.createHash('sha256').update(secret).digest();
 }
 
-// 2. URL Chat Token Encryption Key (Client & Server)
+// 2. URL Chat / Entity Token Encryption Key
 function getChatTokenKey(): Buffer {
-  const secret = process.env.CHAT_TOKEN_SECRET
-    || process.env.NEXT_PUBLIC_CHAT_TOKEN_SECRET 
-    || process.env.MESSAGE_ENCRYPTION_KEY 
-    || process.env.NEXTAUTH_SECRET 
-    || 'boardtau-chat-url-token-secret';
+  const secret =
+    process.env.CHAT_TOKEN_SECRET ||
+    process.env.MESSAGE_ENCRYPTION_KEY ||
+    process.env.NEXTAUTH_SECRET ||
+    (process.env.NODE_ENV !== 'production' ? process.env.NEXT_PUBLIC_CHAT_TOKEN_SECRET || 'boardtau-dev-chat-token-secret' : undefined);
+
+  if (!secret) {
+    throw new Error('CRITICAL SECURITY ERROR: CHAT_TOKEN_SECRET, MESSAGE_ENCRYPTION_KEY, or NEXTAUTH_SECRET must be configured in production.');
+  }
   return crypto.createHash('sha256').update(secret).digest();
 }
 
 export function encryptMessage(text: string): string {
   if (!text) return text;
-  
-  try {
-    const iv = crypto.randomBytes(IV_LENGTH);
-    const cipher = crypto.createCipheriv(ALGORITHM, getEncryptionKey(), iv);
-    
-    let encrypted = cipher.update(text, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-    
-    const tag = cipher.getAuthTag();
-    
-    // Format: iv:tag:encryptedText
-    return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted}`;
-  } catch (error) {
-    console.error("Encryption failed:", error);
-    return text; // Fallback to plaintext if encryption fails
-  }
+
+  const iv = crypto.randomBytes(IV_LENGTH);
+  const cipher = crypto.createCipheriv(ALGORITHM, getEncryptionKey(), iv);
+
+  let encrypted = cipher.update(text, 'utf8', 'hex');
+  encrypted += cipher.final('hex');
+
+  const tag = cipher.getAuthTag();
+
+  // Format: iv:tag:encryptedText
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted}`;
 }
 
 export function decryptMessage(encryptedText: string): string {
   // If it doesn't have the exact format iv:tag:encryptedText, it's a legacy plaintext message
   if (!encryptedText || !encryptedText.includes(':')) {
-    return encryptedText; 
+    return encryptedText;
   }
 
   const parts = encryptedText.split(':');
@@ -57,13 +62,14 @@ export function decryptMessage(encryptedText: string): string {
     const tag = Buffer.from(parts[1], 'hex');
     const encrypted = parts[2];
 
-    // Build key candidates (Current .env key, SHA-256 key, PREVIOUS_MESSAGE_ENCRYPTION_KEYS, legacy scryptSync key)
-    const candidates: Buffer[] = [
-      getEncryptionKey(),
-      crypto.createHash('sha256').update(process.env.MESSAGE_ENCRYPTION_KEY || process.env.NEXTAUTH_SECRET || 'boardtau-db-message-secret').digest(),
-      crypto.createHash('sha256').update('development-fallback-secret-do-not-use-in-prod').digest(),
-      crypto.scryptSync('development-fallback-secret-do-not-use-in-prod', 'salt', 32),
-    ];
+    const candidates: Buffer[] = [getEncryptionKey()];
+
+    if (process.env.MESSAGE_ENCRYPTION_KEY) {
+      candidates.push(crypto.createHash('sha256').update(process.env.MESSAGE_ENCRYPTION_KEY).digest());
+    }
+    if (process.env.NEXTAUTH_SECRET) {
+      candidates.push(crypto.createHash('sha256').update(process.env.NEXTAUTH_SECRET).digest());
+    }
 
     // Add any configured previous rotated keys from .env
     const prevKeysRaw = process.env.PREVIOUS_MESSAGE_ENCRYPTION_KEYS;
@@ -71,12 +77,21 @@ export function decryptMessage(encryptedText: string): string {
       prevKeysRaw.split(',').forEach((k) => {
         const trimmed = k.trim();
         if (trimmed) {
-          if (trimmed.length === 64) {
+          if (trimmed.length === 64 && /^[0-9a-fA-F]{64}$/.test(trimmed)) {
             candidates.push(Buffer.from(trimmed, 'hex'));
           }
           candidates.push(crypto.createHash('sha256').update(trimmed).digest());
         }
       });
+    }
+
+    // Only include legacy dev fallback keys outside production
+    if (process.env.NODE_ENV !== 'production') {
+      candidates.push(
+        crypto.createHash('sha256').update('boardtau-db-message-secret').digest(),
+        crypto.createHash('sha256').update('development-fallback-secret-do-not-use-in-prod').digest(),
+        crypto.scryptSync('development-fallback-secret-do-not-use-in-prod', 'salt', 32)
+      );
     }
 
     for (const key of candidates) {
@@ -93,9 +108,9 @@ export function decryptMessage(encryptedText: string): string {
       }
     }
 
-    return "🔒 This message was encrypted with a previous key.";
-  } catch (error) {
-    return "🔒 This message could not be decrypted.";
+    return '🔒 This message was encrypted with a previous key.';
+  } catch {
+    return '🔒 This message could not be decrypted.';
   }
 }
 
@@ -105,7 +120,7 @@ export function encryptChatToken(listingId: string, otherUserId: string): string
     const payload = JSON.stringify({ listingId, otherUserId });
     const iv = crypto.randomBytes(IV_LENGTH);
     const cipher = crypto.createCipheriv(ALGORITHM, getChatTokenKey(), iv);
-    
+
     let encrypted = cipher.update(payload, 'utf8', 'hex');
     encrypted += cipher.final('hex');
     const tag = cipher.getAuthTag();
@@ -114,7 +129,7 @@ export function encryptChatToken(listingId: string, otherUserId: string): string
     const base64 = Buffer.from(raw, 'utf8').toString('base64');
     return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   } catch (error) {
-    console.error("Failed to encrypt chat token:", error);
+    console.error('Failed to encrypt chat token:', error);
     return '';
   }
 }
@@ -142,26 +157,31 @@ export function decryptChatToken(token: string): { listingId: string; otherUserI
 
     return JSON.parse(decrypted);
   } catch (error) {
-    console.error("Failed to decrypt chat token:", error);
+    console.error('Failed to decrypt chat token:', error);
     return null;
   }
 }
 
 function getEntityTokenKeyCandidates(): Buffer[] {
-  const candidates: Buffer[] = [
-    getChatTokenKey(),
-    crypto.createHash('sha256').update('boardtau-chat-url-token-secret').digest(),
-    crypto.createHash('sha256').update('development-fallback-secret-do-not-use-in-prod').digest(),
-  ];
+  const candidates: Buffer[] = [getChatTokenKey()];
 
   if (process.env.MESSAGE_ENCRYPTION_KEY) {
-    if (process.env.MESSAGE_ENCRYPTION_KEY.length === 64) {
+    if (process.env.MESSAGE_ENCRYPTION_KEY.length === 64 && /^[0-9a-fA-F]{64}$/.test(process.env.MESSAGE_ENCRYPTION_KEY)) {
       candidates.push(Buffer.from(process.env.MESSAGE_ENCRYPTION_KEY, 'hex'));
     }
     candidates.push(crypto.createHash('sha256').update(process.env.MESSAGE_ENCRYPTION_KEY).digest());
   }
   if (process.env.NEXTAUTH_SECRET) {
     candidates.push(crypto.createHash('sha256').update(process.env.NEXTAUTH_SECRET).digest());
+  }
+  if (process.env.NODE_ENV !== 'production') {
+    if (process.env.NEXT_PUBLIC_CHAT_TOKEN_SECRET) {
+      candidates.push(crypto.createHash('sha256').update(process.env.NEXT_PUBLIC_CHAT_TOKEN_SECRET).digest());
+    }
+    candidates.push(
+      crypto.createHash('sha256').update('boardtau-chat-url-token-secret').digest(),
+      crypto.createHash('sha256').update('development-fallback-secret-do-not-use-in-prod').digest()
+    );
   }
 
   return candidates;
@@ -172,7 +192,7 @@ export function encryptEntityId(id: string): string {
   try {
     const iv = crypto.randomBytes(IV_LENGTH);
     const cipher = crypto.createCipheriv(ALGORITHM, getChatTokenKey(), iv);
-    
+
     let encrypted = cipher.update(id, 'utf8', 'hex');
     encrypted += cipher.final('hex');
     const tag = cipher.getAuthTag();
@@ -181,16 +201,20 @@ export function encryptEntityId(id: string): string {
     const base64 = Buffer.from(raw, 'utf8').toString('base64');
     return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   } catch (error) {
-    console.error("Failed to encrypt entity ID:", error);
-    return id;
+    console.error('Failed to encrypt entity ID:', error);
+    throw error;
   }
 }
 
-export function decryptEntityIdWithIntegrity(token: string): { id: string | null; isTampered: boolean } {
-  if (!token) return { id: null, isTampered: false };
-  // Fallback: If it's already a 24-character hex MongoDB ObjectId, return it directly
+/**
+ * Strict entity token decryption that rejects raw unencrypted ObjectIds or malformed strings.
+ * Used by public QR verification routes (/verify/[id] and /verify/slip/[id]).
+ */
+export function decryptEntityIdStrict(token: string): { id: string | null; isTampered: boolean } {
+  if (!token) return { id: null, isTampered: true };
+  // Reject raw MongoDB ObjectIds on public verification endpoints to prevent ID enumeration
   if (/^[0-9a-fA-F]{24}$/.test(token)) {
-    return { id: token, isTampered: false };
+    return { id: null, isTampered: true };
   }
   try {
     let base64 = token.replace(/-/g, '+').replace(/_/g, '/');
@@ -200,8 +224,7 @@ export function decryptEntityIdWithIntegrity(token: string): { id: string | null
     const raw = Buffer.from(base64, 'base64').toString('utf8');
     const parts = raw.split(':');
     if (parts.length !== 3) {
-      // Plain text or legacy format
-      return { id: token, isTampered: false };
+      return { id: null, isTampered: true };
     }
 
     const iv = Buffer.from(parts[0], 'hex');
@@ -227,9 +250,18 @@ export function decryptEntityIdWithIntegrity(token: string): { id: string | null
     }
 
     return { id: null, isTampered: true };
-  } catch (error) {
+  } catch {
     return { id: null, isTampered: true };
   }
+}
+
+export function decryptEntityIdWithIntegrity(token: string): { id: string | null; isTampered: boolean } {
+  if (!token) return { id: null, isTampered: false };
+  // Fallback: If it's already a 24-character hex MongoDB ObjectId (internal dashboard query params), return it directly
+  if (/^[0-9a-fA-F]{24}$/.test(token)) {
+    return { id: token, isTampered: false };
+  }
+  return decryptEntityIdStrict(token);
 }
 
 export function decryptEntityId(token: string): string {
@@ -243,42 +275,8 @@ export function decryptReportToken(token: string): { reportId: string | null; is
     return { reportId: token, isTampered: false };
   }
   if (/^[0-9a-fA-F]{24}$/.test(token)) {
-    return { reportId: null, isTampered: false };
-  }
-  try {
-    let base64 = token.replace(/-/g, '+').replace(/_/g, '/');
-    while (base64.length % 4) {
-      base64 += '=';
-    }
-    const raw = Buffer.from(base64, 'base64').toString('utf8');
-    const parts = raw.split(':');
-    if (parts.length !== 3) return { reportId: null, isTampered: true };
-
-    const iv = Buffer.from(parts[0], 'hex');
-    const tag = Buffer.from(parts[1], 'hex');
-    const encrypted = parts[2];
-
-    const candidates = getEntityTokenKeyCandidates();
-
-    for (const key of candidates) {
-      try {
-        const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
-        decipher.setAuthTag(tag);
-
-        let decrypted = decipher.update(encrypted, 'hex', 'utf8');
-        decrypted += decipher.final('utf8');
-
-        if (decrypted) {
-          return { reportId: decrypted, isTampered: false };
-        }
-      } catch {
-        // Try next candidate
-      }
-    }
-
-    return { reportId: null, isTampered: true };
-  } catch (error) {
     return { reportId: null, isTampered: true };
   }
+  const strictResult = decryptEntityIdStrict(token);
+  return { reportId: strictResult.id, isTampered: strictResult.isTampered };
 }
-

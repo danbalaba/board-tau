@@ -13,6 +13,7 @@ jest.mock('@/lib/db', () => ({
     emailOTP: {
       findFirst: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
       create: jest.fn(),
     },
     user: {
@@ -52,6 +53,7 @@ jest.mock('@/lib/validators', () => ({
 describe('otp.ts', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (db.emailOTP.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
   });
 
   describe('generateOTP', () => {
@@ -173,7 +175,10 @@ describe('otp.ts', () => {
 
       const res = await verifyOTP('test@test.com', '123456');
       expect(res).toBe(true);
-      expect(db.emailOTP.update).toHaveBeenCalledWith(expect.objectContaining({ data: { used: true } }));
+      expect(db.emailOTP.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: '1', used: false },
+        data: expect.objectContaining({ used: true }),
+      }));
       expect(db.user.update).toHaveBeenCalled();
     });
 
@@ -182,11 +187,14 @@ describe('otp.ts', () => {
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce({ id: '1', otpHash: 'hashed', attempts: 0, lockoutPhase: 1 });
+      (db.emailOTP.update as jest.Mock).mockResolvedValueOnce({ attempts: 1, lockoutPhase: 1 });
         
       (bcrypt.compare as jest.Mock).mockResolvedValue(false);
 
       await expect(verifyOTP('test@test.com', '123456')).rejects.toThrow(/Invalid OTP/);
-      expect(db.emailOTP.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ attempts: 1 }) }));
+      expect(db.emailOTP.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ attempts: { increment: 1 } }),
+      }));
     });
 
     it('locks out if attempts reach max per phase', async () => {
@@ -194,6 +202,7 @@ describe('otp.ts', () => {
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce({ id: '1', otpHash: 'hashed', attempts: 2, lockoutPhase: 1 });
+      (db.emailOTP.update as jest.Mock).mockResolvedValueOnce({ attempts: 3, lockoutPhase: 1 });
         
       (bcrypt.compare as jest.Mock).mockResolvedValue(false);
 
@@ -206,6 +215,7 @@ describe('otp.ts', () => {
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce({ id: '1', otpHash: 'hashed', attempts: 2, lockoutPhase: 4 });
+      (db.emailOTP.update as jest.Mock).mockResolvedValueOnce({ attempts: 3, lockoutPhase: 4 });
         
       (bcrypt.compare as jest.Mock).mockResolvedValue(false);
 

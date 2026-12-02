@@ -49,13 +49,24 @@ export async function POST(
     if (inquiry.status !== "PENDING") {
       return NextResponse.json(
         { message: "Only pending inquiries can be approved" },
-        { status: 400 }
+        { status: 409 }
       );
     }
 
-    // Update inquiry to APPROVED
-    const updatedInquiry = await db.inquiry.update({
-      where: { id: inquiryId },
+    // Verify room still has available slots
+    const requiredSlots = inquiry.isSoloBuyout
+      ? inquiry.room?.capacity || 1
+      : inquiry.occupantsCount || 1;
+    if (!inquiry.room || inquiry.room.availableSlots < requiredSlots) {
+      return NextResponse.json(
+        { message: "Room no longer has enough available slots for this inquiry" },
+        { status: 409 }
+      );
+    }
+
+    // Atomic state claim: only ONE concurrent approve click can flip PENDING -> APPROVED and spawn a reservation
+    const claimed = await db.inquiry.updateMany({
+      where: { id: inquiryId, status: "PENDING" },
       data: {
         status: "APPROVED" as any,
         isApproved: true,
@@ -64,17 +75,27 @@ export async function POST(
       },
     });
 
+    if (claimed.count === 0) {
+      return NextResponse.json(
+        { message: "This inquiry has already been processed." },
+        { status: 409 }
+      );
+    }
+
+    const updatedInquiry = await db.inquiry.findUnique({ where: { id: inquiryId } });
+
     // Calculate total price based on reservation fee
     const totalPrice = (inquiry as any).reservationFee || 0;
 
     // Calculate start and end dates and duration
     const startDate = new Date(inquiry.moveInDate);
     const endDate = new Date(inquiry.checkOutDate);
-    const durationDays = Math.ceil(
-      (endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)
+    const durationDays = Math.max(
+      1,
+      Math.ceil((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24))
     );
 
-    // Create reservation with PENDING_PAYMENT status
+    // Create reservation with PENDING_PAYMENT status (copying isSoloBuyout!)
     const reservation = await db.reservation.create({
       data: {
         userId: inquiry.userId,
@@ -88,6 +109,7 @@ export async function POST(
         status: "PENDING_PAYMENT" as any,
         paymentStatus: "PENDING" as any,
         occupantsCount: inquiry.occupantsCount || 1,
+        isSoloBuyout: Boolean(inquiry.isSoloBuyout),
       },
     });
 

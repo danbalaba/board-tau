@@ -37,7 +37,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const staticRoutes = [
     // Core pages
     { route: "", priority: 1.0 },
-    { route: "/become-a-host", priority: 0.9 },
     { route: "/faqs", priority: 0.8 },
 
     // About section

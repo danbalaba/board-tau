@@ -3,6 +3,10 @@
 import { db } from "@/lib/db";
 import { safeDeleteEdgeStoreFiles } from "@/lib/edgestore-server";
 import { getCurrentUser } from "../user/user";
+import { requireAdmin } from "@/lib/admin";
+import { hasPermission, invalidateUserRbacCache } from "@/lib/rbac";
+import { invalidateUserAuthCache } from "@/lib/auth";
+import { acquireSingleFlightLock, releaseSingleFlightLock } from "@/lib/payments/idempotency";
 import { 
   sendApplicationConfirmationEmail, 
   sendApplicationApprovalEmail, 
@@ -45,6 +49,13 @@ export const createHostApplication = async (data: HostApplicationData) => {
     throw new Error("Unauthorized: Please login to submit an application");
   }
 
+  const lockKey = `lock:host-application:${user.id}`;
+  const acquired = await acquireSingleFlightLock(lockKey, 20);
+  if (!acquired) {
+    throw new Error("Your host application is already being submitted. Please wait a moment.");
+  }
+
+  try {
   // Check if user already has an application
   const existingApplication = await db.hostApplication.findUnique({
     where: { userId: user.id },
@@ -53,6 +64,9 @@ export const createHostApplication = async (data: HostApplicationData) => {
   if (existingApplication) {
     if (existingApplication.status === 'approved') {
       throw new Error("Your host application has already been approved! You are already a verified landlord.");
+    }
+    if (existingApplication.status === 'pending') {
+      throw new Error("You already have a pending host application under review.");
     }
 
     // Final Server-side Validation for updates
@@ -190,9 +204,15 @@ export const createHostApplication = async (data: HostApplicationData) => {
       data: application,
       message: "Application submitted successfully. Please wait for admin review."
     };
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === 'P2002') {
+      throw new Error("You already have a host application on file.");
+    }
     console.error("Submission Error:", error);
     throw new Error("Internal Server Error: Failed to save application.");
+  }
+  } finally {
+    await releaseSingleFlightLock(lockKey);
   }
 };
 
@@ -212,14 +232,21 @@ export const getHostApplicationByUser = async () => {
  * Admin: Get all applications with search and status filtering.
  */
 export const getHostApplications = async (filter: { status?: string; search?: string; page?: number; limit?: number }) => {
+  const admin = await requireAdmin();
+  if (!(await hasPermission(admin.id, "MODERATE_HOSTS"))) {
+    throw new Error("Forbidden: Missing MODERATE_HOSTS permission");
+  }
+
   const { status, search, page = 1, limit = 10 } = filter;
+  const safeLimit = Math.min(Math.max(1, Number(limit) || 10), 100);
+  const safePage = Math.max(1, Number(page) || 1);
 
   const where: any = {};
   if (status) where.status = status;
 
   if (search) {
     where.OR = [
-      { businessInfo: { path: ['businessName'], equals: search } }, // Note: MongoDB path filtering
+      { businessInfo: { path: ['businessName'], equals: search } },
       { contactInfo: { path: ['fullName'], equals: search } },
       { contactInfo: { path: ['email'], equals: search } }
     ];
@@ -228,9 +255,20 @@ export const getHostApplications = async (filter: { status?: string; search?: st
   const [applications, total] = await Promise.all([
     db.hostApplication.findMany({
       where,
-      include: { user: true },
-      take: limit,
-      skip: (page - 1) * limit,
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            image: true,
+            role: true,
+            phoneNumber: true,
+          },
+        },
+      },
+      take: safeLimit,
+      skip: (safePage - 1) * safeLimit,
       orderBy: { createdAt: 'desc' }
     }),
     db.hostApplication.count({ where })
@@ -239,45 +277,71 @@ export const getHostApplications = async (filter: { status?: string; search?: st
   return {
     applications,
     total,
-    page,
-    limit,
-    totalPages: Math.ceil(total / limit)
+    page: safePage,
+    limit: safeLimit,
+    totalPages: Math.ceil(total / safeLimit)
   };
 };
 
 /**
  * Admin: Update application status and grant Landlord role upon approval.
  */
-export const updateApplicationStatus = async (id: string, status: 'approved' | 'rejected', adminId: string, reason?: string) => {
-  const application = await db.hostApplication.findUnique({
-    where: { id },
-    include: { user: true }
-  });
+export const updateApplicationStatus = async (id: string, status: 'approved' | 'rejected', _adminId?: string, reason?: string) => {
+  const admin = await requireAdmin();
+  if (!(await hasPermission(admin.id, "MODERATE_HOSTS"))) {
+    throw new Error("Forbidden: Missing MODERATE_HOSTS permission");
+  }
 
-  if (!application) throw new Error("Application not found");
-
-  const updatedApplication = await db.hostApplication.update({
-    where: { id },
+  // Atomic claim: only process once while status is pending
+  const claimed = await db.hostApplication.updateMany({
+    where: { id, status: 'pending' },
     data: {
       status,
-      approvedBy: status === 'approved' ? adminId : null,
-      rejectedBy: status === 'rejected' ? adminId : null,
+      approvedBy: status === 'approved' ? admin.id : null,
+      rejectedBy: status === 'rejected' ? admin.id : null,
       rejectedReason: status === 'rejected' ? reason : null
     }
   });
 
+  if (claimed.count === 0) {
+    throw new Error("Application not found or has already been processed");
+  }
+
+  const updatedApplication = await db.hostApplication.findUnique({
+    where: { id },
+    include: {
+      user: {
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          image: true,
+          role: true,
+        },
+      },
+    },
+  });
+
+  if (!updatedApplication) throw new Error("Application not found");
+
   if (status === 'approved') {
     await db.user.update({
-      where: { id: application.userId },
+      where: { id: updatedApplication.userId },
       data: {
         role: 'LANDLORD',
         isVerifiedLandlord: true,
         landlordApprovedAt: new Date()
       }
     });
-    sendApplicationApprovalEmail(application.user, updatedApplication as any);
-  } else {
-    sendApplicationRejectionEmail(application.user, updatedApplication as any, reason || 'Application rejected');
+    await Promise.all([
+      invalidateUserAuthCache(updatedApplication.userId),
+      invalidateUserRbacCache(updatedApplication.userId),
+    ]);
+    if (updatedApplication.user) {
+      sendApplicationApprovalEmail(updatedApplication.user as any, updatedApplication as any);
+    }
+  } else if (updatedApplication.user) {
+    sendApplicationRejectionEmail(updatedApplication.user as any, updatedApplication as any, reason || 'Application rejected');
   }
 
   return updatedApplication;

@@ -72,14 +72,9 @@ function getQueryClient() {
 }
 
 const EdgeStoreWrapper = ({ children }: PropsWithChildren) => {
-  const { status, data: session } = useSession();
-
-  // Use session status + userId as key to force re-initialization when login state changes
-  return (
-    <EdgeStoreProvider key={status === "authenticated" ? session?.user?.id : "guest"}>
-      {children}
-    </EdgeStoreProvider>
-  );
+  // Keep a single stable EdgeStoreProvider instance so auth hydration never
+  // unmounts/remounts the entire React tree or triggers double /api/edgestore/init calls.
+  return <EdgeStoreProvider>{children}</EdgeStoreProvider>;
 };
 
 import { preloadKerbyAssets } from "@/utils/imagePreloader";

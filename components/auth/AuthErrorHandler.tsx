@@ -2,6 +2,7 @@
 import React, { useEffect, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import toast from "react-hot-toast";
+import { sanitizeCallbackUrl } from "@/lib/security/sanitize";
 
 function AuthErrorHandlerInner() {
   const searchParams = useSearchParams();
@@ -10,8 +11,6 @@ function AuthErrorHandlerInner() {
   useEffect(() => {
     const error = searchParams.get("error");
     const callbackUrl = searchParams.get("callbackUrl");
-
-    console.log("AuthErrorHandler - Error:", error);
 
     if (error && error.trim()) {
       let errorMessage = "An error occurred during authentication";
@@ -35,8 +34,8 @@ function AuthErrorHandlerInner() {
 
       toast.error(errorMessage);
 
-      // Redirect to remove error from URL
-      const targetUrl = callbackUrl || "/";
+      // Sanitize callbackUrl to prevent open redirect attacks
+      const targetUrl = sanitizeCallbackUrl(callbackUrl, "/");
       router.replace(targetUrl);
     }
   }, [searchParams, router]);

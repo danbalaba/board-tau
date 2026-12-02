@@ -75,6 +75,7 @@ export const useHostApplicationLogic = (onClose?: () => void, initialApplication
   const [isLoadingStep, setIsLoadingStep] = useState(false);
   const [direction, setDirection] = useState(0);
   const [submitted, setSubmitted] = useState(false);
+  const submittingRef = useRef(false);
 
   const stepRef = useRef(step);
   const mobileStepRef = useRef(mobileStep);
@@ -784,6 +785,8 @@ export const useHostApplicationLogic = (onClose?: () => void, initialApplication
   };
 
   const onSubmitForm = async (rawData: HostApplicationFormData) => {
+    if (submittingRef.current || submitted) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
     setSubmissionProgress(15);
     setSubmissionStage(1);
@@ -893,6 +896,7 @@ export const useHostApplicationLogic = (onClose?: () => void, initialApplication
     } catch (err: any) {
       console.error(err);
       toast.error(err?.message || "An error occurred. Please check your uploads.", { id: 'host-sub' });
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

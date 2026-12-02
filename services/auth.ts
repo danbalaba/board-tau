@@ -15,9 +15,9 @@ export const registerUser = async ({
   password: string;
 }) => {
   try {
-    // Sanitize inputs to prevent XSS attacks
+    // Sanitize inputs to prevent XSS attacks and normalize email casing
     const sanitizedName = sanitizeInput(name);
-    const sanitizedEmail = sanitizeInput(email);
+    const sanitizedEmail = sanitizeInput(email).toLowerCase();
     const sanitizedPassword = inputPassword;
 
     // 🛡️ Enterprise Validation via Zod
@@ -39,19 +39,13 @@ export const registerUser = async ({
     });
 
     if (user) {
-      // User exists - check if they have a password set
+      // Never overwrite an existing account's password (prevents OAuth account takeover)
       if (user.password) {
-        return { error: "User with this email already exists. Please use login instead." };
-      } else {
-        // User exists but no password - update with password
-        user = await db.user.update({
-          where: { email: sanitizedEmail },
-          data: {
-            name: sanitizedName,
-            password: hashedPassword,
-          },
-        });
+        return { error: "An account with this email already exists. Please log in instead." };
       }
+      return {
+        error: "An account with this email already exists via Google or Facebook. Please sign in with that provider instead.",
+      };
     } else {
       // User does not exist - create new user
       user = await db.user.create({

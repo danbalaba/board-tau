@@ -1,7 +1,6 @@
 import React, { useEffect, useState, useMemo } from "react";
 import Heading from "@/components/common/Heading";
 import { motion, AnimatePresence } from "framer-motion";
-import * as LucideIcons from "lucide-react";
 import { 
   User, 
   Users, 
@@ -38,7 +37,8 @@ interface RoomConfigStepProps {
   onLoadingChange?: (isLoading: boolean) => void;
 }
 
-const globalRoomTypesCache: Record<string, any[]> = {};
+const ROOM_TYPES_TTL_MS = 15 * 60 * 1000;
+const globalRoomTypesCache: Record<string, { data: any[]; fetchedAt: number }> = {};
 
 export default function RoomConfigStep({
   propertyTypeSelected,
@@ -59,11 +59,11 @@ export default function RoomConfigStep({
 
   const [dbRoomTypes, setDbRoomTypes] = useState<any[]>(() => {
     const cached = globalRoomTypesCache[selectedPropType];
-    return (cached && cached.length > 0) ? cached : [];
+    return (cached && cached.data.length > 0 && Date.now() - cached.fetchedAt < ROOM_TYPES_TTL_MS) ? cached.data : [];
   });
   const [isFetchingDbRoomTypes, setIsFetchingDbRoomTypes] = useState<boolean>(() => {
     const cached = globalRoomTypesCache[selectedPropType];
-    return !cached || cached.length === 0;
+    return !cached || cached.data.length === 0 || Date.now() - cached.fetchedAt >= ROOM_TYPES_TTL_MS;
   });
 
   useEffect(() => {
@@ -76,12 +76,19 @@ export default function RoomConfigStep({
     let isMounted = true;
 
     async function fetchRoomTypes() {
-      try {
-        const cached = globalRoomTypesCache[selectedPropType];
-        if (!cached || cached.length === 0) {
-          setIsFetchingDbRoomTypes(true);
+      const cached = globalRoomTypesCache[selectedPropType];
+      if (cached && cached.data.length > 0 && Date.now() - cached.fetchedAt < ROOM_TYPES_TTL_MS) {
+        if (isMounted) {
+          setDbRoomTypes(cached.data);
+          setIsFetchingDbRoomTypes(false);
+          if (onHasNoRoomTypesChange) onHasNoRoomTypesChange(false);
         }
-        const res = await axios.get(`/api/room-types?propertyType=${encodeURIComponent(selectedPropType)}&t=${Date.now()}`);
+        return;
+      }
+
+      try {
+        setIsFetchingDbRoomTypes(true);
+        const res = await axios.get(`/api/room-types?propertyType=${encodeURIComponent(selectedPropType)}`);
         if (isMounted) {
           const rawData = res.data;
           const list = Array.isArray(rawData)
@@ -90,7 +97,7 @@ export default function RoomConfigStep({
             ? rawData.data
             : [];
           if (list.length > 0) {
-            globalRoomTypesCache[selectedPropType] = list;
+            globalRoomTypesCache[selectedPropType] = { data: list, fetchedAt: Date.now() };
           } else {
             delete globalRoomTypesCache[selectedPropType];
           }

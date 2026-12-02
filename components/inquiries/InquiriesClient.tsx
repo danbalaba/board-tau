@@ -258,9 +258,12 @@ export default function InquiriesClient({ initialInquiries, currentUserId }: Inq
     setShowCancelReason(true);
   };
 
-  const handleFinalCancel = async () => {
-    if (!inquiryToCancel) return;
+  const cancellingRef = useRef(false);
 
+  const handleFinalCancel = async () => {
+    if (!inquiryToCancel || cancellingRef.current) return;
+
+    cancellingRef.current = true;
     setIsCancelling(true);
     setError(null);
 
@@ -293,6 +296,7 @@ export default function InquiriesClient({ initialInquiries, currentUserId }: Inq
     } catch (err: any) {
       setError(err.message);
     } finally {
+      cancellingRef.current = false;
       setIsCancelling(false);
     }
   };

@@ -26,13 +26,14 @@ export async function executeCascadeCancellation(userId: string, reason: string 
     });
 
     for (const inquiry of pendingInquiries) {
-      await db.inquiry.update({
-        where: { id: inquiry.id },
+      const claimed = await db.inquiry.updateMany({
+        where: { id: inquiry.id, status: 'PENDING' },
         data: { 
           status: 'CANCELLED',
           cancellationReason: reason
         }
       });
+      if (claimed.count === 0) continue;
 
       const landlord = await db.user.findUnique({
         where: { id: inquiry.listing.userId },
@@ -77,29 +78,34 @@ export async function executeCascadeCancellation(userId: string, reason: string 
   });
 
   for (const reservation of activeReservations) {
-    // Update reservation to CANCELLED
-    await db.reservation.update({
-      where: { id: reservation.id },
+    // Atomic claim: prevent concurrent cascade cancellations from double-restoring room slots
+    const claimed = await db.reservation.updateMany({
+      where: { id: reservation.id, status: reservation.status },
       data: { 
         status: 'CANCELLED',
         cancellationReason: reason
       }
     });
+    if (claimed.count === 0) continue;
 
-    // We do NOT refund the reservation fee (per policy)
-    // We must restore the available slots in the room if it was RESERVED
+    // Restore available slots strictly capped at room.capacity if it was RESERVED
     if (reservation.status === 'RESERVED') {
       const occupantsCount = reservation.occupantsCount || 1;
       const slotDelta = reservation.isSoloBuyout ? reservation.room.capacity : occupantsCount;
-
-      await db.room.update({
+      const freshRoom = await db.room.findUnique({
         where: { id: reservation.roomId },
-        data: {
-          availableSlots: {
-            increment: slotDelta
-          }
-        }
+        select: { availableSlots: true, capacity: true }
       });
+      if (freshRoom) {
+        const cappedSlots = Math.min(freshRoom.capacity, freshRoom.availableSlots + slotDelta);
+        await db.room.update({
+          where: { id: reservation.roomId },
+          data: {
+            availableSlots: cappedSlots,
+            status: cappedSlots > 0 ? 'AVAILABLE' : 'FULL'
+          }
+        });
+      }
     }
 
     // Notify the landlord

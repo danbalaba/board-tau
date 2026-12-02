@@ -31,21 +31,17 @@ export function useNotifications() {
     const channelName = `private-user-${userId}`;
     const channel = pusherClient.subscribe(channelName);
 
-    const handleNewNotification = (newNotif: any) => {
+    const handleNewNotification = () => {
+      // Toast is already displayed once by root NotificationContext on private-user-${userId}
       queryClient.invalidateQueries({ queryKey: ["landlord-notifications"] });
-      
-      toast.info({
-        title: newNotif.title,
-        description: newNotif.description
-      });
     };
 
     channel.bind("new-notification", handleNewNotification);
 
     return () => {
-      channel.unbind("new-notification", handleNewNotification);
+      channel.unbind?.("new-notification", handleNewNotification);
     };
-  }, [userId, queryClient, toast]);
+  }, [userId, queryClient]);
 
   const markAsReadMutation = useMutation({
     mutationFn: (id: string) => markNotificationAsRead(id),

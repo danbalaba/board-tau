@@ -16,6 +16,11 @@ jest.mock('@/hooks/use-scroll-direction', () => ({
   useScrollDirection: jest.fn(),
 }));
 
+jest.mock('next/dynamic', () => () => {
+  const Mod = require('../MapModal');
+  return Mod.default || Mod;
+});
+
 jest.mock('../MapModal', () => {
   return function MockMapModal({ isOpen, onClose }: any) {
     if (!isOpen) return null;

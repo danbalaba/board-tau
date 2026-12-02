@@ -14,6 +14,14 @@ import { cache, invalidateListingCaches } from "@/lib/redis";
 import { hasPermission } from "@/lib/rbac";
 import { getCurrentUser } from "@/services/user";
 import { getPostHogClient } from "@/lib/posthog-server";
+import {
+  claimIdempotencyKey,
+  completeIdempotencyKey,
+  releaseIdempotencyKey,
+  getIdempotencyKeyFromRequest,
+  acquireSingleFlightLock,
+  releaseSingleFlightLock,
+} from "@/lib/payments/idempotency";
 
 export async function GET(request: NextRequest) {
   try {
@@ -66,24 +74,51 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  let idemStorageKey: string | null = null;
+  let createLockKey: string | null = null;
   try {
     const user = await getCurrentUser();
     if (!user) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     const permitted = await hasPermission(user.id, "CREATE_PROPERTY");
     if (!permitted) return NextResponse.json({ success: false, error: 'Forbidden: Missing CREATE_PROPERTY' }, { status: 403 });
 
+    const reqIdemKey = getIdempotencyKeyFromRequest(request);
+    if (reqIdemKey) {
+      const claim = await claimIdempotencyKey(`property:create:${user.id}`, reqIdemKey);
+      if (claim.status === "REPLAY") {
+        return NextResponse.json(claim.body, { status: claim.httpStatus });
+      }
+      if (claim.status === "IN_PROGRESS") {
+        return NextResponse.json({ success: false, error: "Property creation is already in progress." }, { status: 409 });
+      }
+      idemStorageKey = claim.storageKey;
+    }
+
+    createLockKey = `lock:property:create:${user.id}`;
+    const lockAcquired = await acquireSingleFlightLock(createLockKey, 25);
+    if (!lockAcquired) {
+      if (idemStorageKey) await releaseIdempotencyKey(idemStorageKey);
+      return NextResponse.json({ success: false, error: "A property submission is already being processed." }, { status: 409 });
+    }
+
     const data = await request.json();
 
     const result = await createProperty(data);
 
     if (result.success) {
-      // Invalidate property and public search caches comprehensively
+      const responsePayload = {
+        success: true,
+        data: result.data,
+      };
+      if (idemStorageKey) {
+        await completeIdempotencyKey(idemStorageKey, 200, responsePayload);
+      }
+
       await invalidateListingCaches({
         listingId: (result.data as any)?.id,
         landlordId: user.id
       });
 
-      // Track listing creation server-side
       try {
         const posthog = getPostHogClient();
         posthog.capture({
@@ -99,11 +134,9 @@ export async function POST(request: NextRequest) {
         console.error("PostHog listing_created capture failed:", phErr);
       }
 
-      return NextResponse.json({
-        success: true,
-        data: result.data,
-      });
+      return NextResponse.json(responsePayload);
     } else {
+      if (idemStorageKey) await releaseIdempotencyKey(idemStorageKey);
       return NextResponse.json(
         {
           success: false,
@@ -113,6 +146,7 @@ export async function POST(request: NextRequest) {
       );
     }
   } catch (error) {
+    if (idemStorageKey) await releaseIdempotencyKey(idemStorageKey);
     console.error("Error creating property:", error);
     return NextResponse.json(
       {
@@ -121,6 +155,8 @@ export async function POST(request: NextRequest) {
       },
       { status: 500 }
     );
+  } finally {
+    if (createLockKey) await releaseSingleFlightLock(createLockKey);
   }
 }
 
@@ -189,13 +225,20 @@ export async function DELETE(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const propertyId = searchParams.get("id");
+    const action = (searchParams.get("action") || (searchParams.get("permanent") === "true" ? "purge" : "archive")).toLowerCase();
 
     if (!propertyId) {
       return NextResponse.json({ success: false, error: "Property ID is required" }, { status: 400 });
     }
 
+    const deleteLockKey = `lock:property:delete:${propertyId}`;
+    const lockAcquired = await acquireSingleFlightLock(deleteLockKey, 20);
+    if (!lockAcquired) {
+      return NextResponse.json({ success: false, error: "This property action is already being processed." }, { status: 409 });
+    }
+
+    try {
     // 1. Fetch the listing with all nested images (ListingImages and RoomImages)
-    // We use findFirst with userId to ensure the property belongs to the logged-in landlord
     const listing = await db.listing.findFirst({
       where: { 
         id: propertyId,
@@ -230,20 +273,30 @@ export async function DELETE(request: NextRequest) {
       }, { status: 400 });
     }
 
-    // 2. Logic: If not archived, archive it. If already archived, PURGE EVERYTHING.
-    if (!listing.isArchived) {
-      await db.listing.update({
-        where: { id: propertyId },
-        data: { isArchived: true, status: "UNPUBLISHED" }
-      });
-      await invalidateListingCaches({
-        listingId: propertyId,
-        landlordId: user.id
-      });
+    // 2. Explicit Action Separation:
+    // Default / ?action=archive is IDEMPOTENT and can NEVER accidentally hard-delete on double-click!
+    if (action !== "purge") {
+      if (!listing.isArchived) {
+        await db.listing.update({
+          where: { id: propertyId },
+          data: { isArchived: true, status: "UNPUBLISHED" }
+        });
+        await invalidateListingCaches({
+          listingId: propertyId,
+          landlordId: user.id
+        });
+      }
       return NextResponse.json({ success: true, message: "Property moved to archive." });
     }
 
-    // 3. HARD DELETE FLOW (Recursive Wipe)
+    // 3. Explicit Permanent Purge (?action=purge) — only allowed for already-archived properties
+    if (!listing.isArchived) {
+      return NextResponse.json(
+        { success: false, error: "Please archive the property before permanently deleting it." },
+        { status: 400 }
+      );
+    }
+
     // Gather all Public Images (Gallery + Thumbnail)
     const listingImageUrls = listing.images.map((img: any) => img.url);
     if (listing.imageSrc) listingImageUrls.push(listing.imageSrc);
@@ -284,6 +337,9 @@ export async function DELETE(request: NextRequest) {
       success: true,
       message: "Property and all associated images purged permanently."
     });
+    } finally {
+      await releaseSingleFlightLock(deleteLockKey);
+    }
   } catch (error) {
     console.error("Error deleting property:", error);
     return NextResponse.json(

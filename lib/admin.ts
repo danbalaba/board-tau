@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { authOptions } from "@/lib/auth";
@@ -12,7 +13,7 @@ export type AdminUser = {
 };
 
 /** Require admin role; redirect if not authenticated or not admin. */
-export async function requireAdmin(): Promise<AdminUser> {
+export const requireAdmin = cache(async (): Promise<AdminUser> => {
   const session = await getServerSession(authOptions);
   const user = session?.user;
   const role = (user as { role?: string })?.role;
@@ -20,7 +21,7 @@ export async function requireAdmin(): Promise<AdminUser> {
     redirect("/");
   }
   return user as AdminUser;
-}
+});
 
 /** Log an admin action for audit trail. */
 export async function logAdminAction(params: {

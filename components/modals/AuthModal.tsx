@@ -18,7 +18,7 @@ import Modal from "./Modal";
 import { registerUser } from "@/services/auth";
 import { sendOTP, verifyOTP } from "@/services/user/otp";
 import { validateOTP } from "@/lib/validators";
-import { createRestrictionToken } from "@/lib/security-tokens";
+import { sanitizeCallbackUrl } from "@/lib/security/sanitize";
 import {
   signupResolver,
   loginResolver,
@@ -51,10 +51,16 @@ const AuthModal = ({
   const [isMobile, setIsMobile] = useState(false);
 
   useEffect(() => {
-    const checkMobile = () => setIsMobile(window.innerWidth < 640);
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-    return () => window.removeEventListener("resize", checkMobile);
+    setIsMobile(window.innerWidth < 640);
+    if (typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia("(max-width: 639px)");
+    const handleChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", handleChange);
+      return () => mql.removeEventListener("change", handleChange);
+    }
+    mql.addListener?.(handleChange);
+    return () => mql.removeListener?.(handleChange);
   }, []);
 
   const isLoginModal = title === "Login";
@@ -243,10 +249,10 @@ const AuthModal = ({
             }
 
             const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-            const callbackUrl = urlParams?.get('callbackUrl');
+            const safeCallbackUrl = sanitizeCallbackUrl(urlParams?.get('callbackUrl'), '');
 
-            if (callbackUrl && callbackUrl !== '/') {
-              router.push(callbackUrl);
+            if (safeCallbackUrl && safeCallbackUrl !== '/') {
+              router.push(safeCallbackUrl);
             } else if (role === 'ADMIN' || role === 'SUPER_ADMIN') {
               router.push('/admin');
               router.refresh();

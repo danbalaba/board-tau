@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { authOptions } from "@/lib/auth";
@@ -18,7 +19,7 @@ export type LandlordUser = {
 };
 
 /** Require landlord role; redirect if not authenticated or not a landlord. */
-export async function requireLandlord(): Promise<LandlordUser> {
+export const requireLandlord = cache(async (): Promise<LandlordUser> => {
   const session = await getServerSession(authOptions);
   const user = session?.user;
 
@@ -26,7 +27,6 @@ export async function requireLandlord(): Promise<LandlordUser> {
     redirect("/");
   }
 
-  // Get full user details from database to verify landlord status
   const userFromDb = await db.user.findUnique({
     where: { id: user.id },
     select: {
@@ -49,10 +49,10 @@ export async function requireLandlord(): Promise<LandlordUser> {
   }
 
   return userFromDb as LandlordUser;
-}
+});
 
 /** Check if user is a landlord (does not redirect). */
-export async function isLandlord(): Promise<boolean> {
+export const isLandlord = cache(async (): Promise<boolean> => {
   try {
     const session = await getServerSession(authOptions);
     const user = session?.user;
@@ -70,10 +70,10 @@ export async function isLandlord(): Promise<boolean> {
   } catch {
     return false;
   }
-}
+});
 
 /** Check if user has pending landlord application. */
-export async function hasPendingLandlordApplication(): Promise<boolean> {
+export const hasPendingLandlordApplication = cache(async (): Promise<boolean> => {
   try {
     const session = await getServerSession(authOptions);
     const user = session?.user;
@@ -87,11 +87,12 @@ export async function hasPendingLandlordApplication(): Promise<boolean> {
       select: { role: true, isVerifiedLandlord: true, landlordApprovedAt: true },
     });
 
-    // If user is not a landlord yet but has an application pending
-    return userFromDb?.role === "USER" &&
+    return (
+      userFromDb?.role === "USER" &&
       userFromDb.landlordApprovedAt === null &&
-      userFromDb.isVerifiedLandlord === false;
+      userFromDb.isVerifiedLandlord === false
+    );
   } catch {
     return false;
   }
-}
+});

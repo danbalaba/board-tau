@@ -181,7 +181,12 @@ export function useBookingLogic(initialBookings: Booking[], initialCursor: strin
     return filteredBookings.slice(startIndex, startIndex + itemsPerPage);
   }, [filteredBookings, currentPage, itemsPerPage]);
 
+  const inFlightUpdatesRef = useRef<Set<string>>(new Set());
+
   const handleUpdateStatus = useCallback(async (bookingId: string, status: string) => {
+    if (inFlightUpdatesRef.current.has(bookingId)) return;
+    inFlightUpdatesRef.current.add(bookingId);
+
     const targetBooking = listings.find(b => b.id === bookingId);
     if (status === 'COMPLETED' && targetBooking) {
       setCompleteLoaderBooking(targetBooking);
@@ -215,6 +220,7 @@ export function useBookingLogic(initialBookings: Booking[], initialCursor: strin
       toastError(error.message || 'Error updating status');
       throw error;
     } finally {
+      inFlightUpdatesRef.current.delete(bookingId);
       setUpdatingId(null);
     }
   }, [listings, router, success, toastError]);

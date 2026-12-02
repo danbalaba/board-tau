@@ -1,6 +1,8 @@
+import { cache as reactCache } from "react";
 import { db } from "@/lib/db";
 import { LISTINGS_BATCH } from "@/utils/constants";
 import { cache } from "@/lib/redis";
+import { extractListingId } from "@/utils/helper";
 
 /**
  * Get active listings for the initial home page feed and simple listing queries
@@ -9,7 +11,12 @@ export const getListings = async (query?: {
   [key: string]: string | string[] | undefined | null;
 }) => {
   try {
-    const cacheKey = cache.generateKey("listings", query);
+    const safeQuery = query ? { ...query } : undefined;
+    if (safeQuery) {
+      delete safeQuery.includeAllStatuses;
+    }
+
+    const cacheKey = cache.generateKey("listings", safeQuery);
     const cachedData = await cache.get(cacheKey);
     if (cachedData && Array.isArray(cachedData.listings) && cachedData.listings.length > 0) {
       return cachedData;
@@ -17,15 +24,14 @@ export const getListings = async (query?: {
       await cache.del(cacheKey);
     }
 
-    const cursor = typeof query?.cursor === "string" ? query.cursor : undefined;
-    const userId = typeof query?.userId === "string" ? query.userId : undefined;
-    const propertyTypeId = typeof query?.propertyTypeId === "string" ? query.propertyTypeId : undefined;
-    const includeAllStatuses = query?.includeAllStatuses === "true";
+    const cursor = typeof safeQuery?.cursor === "string" ? safeQuery.cursor : undefined;
+    const userId = typeof safeQuery?.userId === "string" ? safeQuery.userId : undefined;
+    const propertyTypeId = typeof safeQuery?.propertyTypeId === "string" ? safeQuery.propertyTypeId : undefined;
 
-    const where: any = {};
-    if (!includeAllStatuses) {
-      where.status = "ACTIVE";
-    }
+    const where: any = {
+      status: "ACTIVE",
+      isArchived: false,
+    };
     if (userId) {
       where.userId = userId;
     }
@@ -39,31 +45,66 @@ export const getListings = async (query?: {
       take: limit + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       orderBy: { createdAt: "desc" },
-      include: {
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        imageSrc: true,
+        category: true,
+        roomCount: true,
+        bathroomCount: true,
+        price: true,
+        country: true,
+        region: true,
+        address: true,
+        latitude: true,
+        longitude: true,
+        rating: true,
+        reviewCount: true,
+        status: true,
+        createdAt: true,
+        propertyTypeId: true,
         user: {
           select: {
             id: true,
             name: true,
             image: true,
+            isVerifiedLandlord: true,
           },
         },
         rooms: {
           where: { isArchived: false },
-          include: {
-            images: true,
-            roomTypeDefinition: true,
-            roomLinks: {
-              include: { attribute: true },
+          select: {
+            id: true,
+            name: true,
+            price: true,
+            capacity: true,
+            availableSlots: true,
+            status: true,
+            roomType: true,
+            images: {
+              select: { url: true },
+              take: 1,
             },
           },
         },
         images: {
           orderBy: { order: "asc" },
+          select: {
+            id: true,
+            url: true,
+            caption: true,
+            order: true,
+          },
         },
-        listingLinks: {
-          include: { attribute: true },
+        propertyType: {
+          select: {
+            id: true,
+            name: true,
+            icon: true,
+            isFlatRate: true,
+          },
         },
-        propertyType: true,
         reviews: {
           where: { status: "approved" },
           select: { rating: true },
@@ -98,13 +139,15 @@ export const getListings = async (query?: {
   }
 };
 
-import { extractListingId } from "@/utils/helper";
-
 /**
- * Fetch a single listing by ID or hybrid slug with full relations for detail view
+ * Fetch a single listing by ID or hybrid slug with full relations for detail view.
+ * Wrapped in React.cache so generateMetadata() and ListingPage() share one lookup per render.
  */
-export const getListingById = async (queryId: string) => {
+export const getListingById = reactCache(async (queryId: string) => {
   const id = extractListingId(queryId);
+  if (!id || !/^[0-9a-fA-F]{24}$/.test(id)) {
+    return null;
+  }
   const cacheKey = `listing:id:${id}`;
 
   const cachedData = await cache.get(cacheKey);
@@ -112,9 +155,11 @@ export const getListingById = async (queryId: string) => {
     return cachedData;
   }
 
-  const listing = await db.listing.findUnique({
+  const listing = await db.listing.findFirst({
     where: {
       id,
+      status: "ACTIVE",
+      isArchived: false,
     },
     include: {
       user: {
@@ -125,6 +170,9 @@ export const getListingById = async (queryId: string) => {
         },
       },
       reservations: {
+        where: {
+          status: { in: ["RESERVED", "CHECKED_IN"] },
+        },
         select: {
           startDate: true,
           endDate: true,
@@ -167,6 +215,7 @@ export const getListingById = async (queryId: string) => {
         },
       },
       rooms: {
+        where: { isArchived: false },
         include: {
           images: true,
           roomTypeDefinition: true,
@@ -178,16 +227,35 @@ export const getListingById = async (queryId: string) => {
       listingLinks: { include: { attribute: true } },
       propertyType: true,
       leaseContracts: {
-        include: {
-          signatures: true,
+        select: {
+          id: true,
+          listingId: true,
+          title: true,
+          terms: true,
+          houseRules: true,
+          cancellationPolicy: true,
+          updatedAt: true,
         },
       },
     },
   });
 
   if (listing) {
-    await cache.set(cacheKey, listing, 1800);
+    // Strip private permit/KYC fields from public businessInfo before caching/serializing
+    const rawBiz = (listing as any).businessInfo;
+    const sanitizedListing = {
+      ...listing,
+      businessInfo: rawBiz
+        ? {
+            kitchenSetup: rawBiz.kitchenSetup ?? null,
+            kitchenFacility: rawBiz.kitchenFacility ?? null,
+            bathroomSetup: rawBiz.bathroomSetup ?? null,
+          }
+        : null,
+    };
+    await cache.set(cacheKey, sanitizedListing, 1800);
+    return sanitizedListing;
   }
 
-  return listing;
-};
+  return null;
+});

@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { stripe } from '@/lib/stripe';
 import { handleStripeWebhook } from '@/services/payments/stripe';
+import { claimWebhookEvent, releaseWebhookEvent } from '@/lib/payments/idempotency';
 import { getPostHogClient } from '@/lib/posthog-server';
 
 export async function POST(req: Request) {
@@ -30,6 +31,12 @@ export async function POST(req: Request) {
   } catch (err: any) {
     console.error(`❌ Webhook signature verification failed: ${err.message}`);
     return new Response(`Webhook Error: ${err.message}`, { status: 400 });
+  }
+
+  const eventKey = `stripe:${event.id}`;
+  const claimed = await claimWebhookEvent(eventKey);
+  if (!claimed) {
+    return NextResponse.json({ received: true, deduplicated: true });
   }
 
   try {
@@ -86,6 +93,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ received: true });
   } catch (err: any) {
+    await releaseWebhookEvent(eventKey);
     console.error(`❌ Webhook handler error (${event.type}):`, err);
     return NextResponse.json(
       { message: 'Internal server error', ok: false },

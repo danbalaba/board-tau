@@ -39,28 +39,48 @@ const UserMenu: React.FC<UserMenuProps> = ({ user }) => {
 
   const { unreadStats } = useNotification();
 
-  // Sync recent local storage arrays to database on mount if user is logged in
+  const syncedUserRef = useRef<string | null>(null);
+  const userId = (user as any)?.id || user?.email || null;
+
+  // Sync recent local storage arrays to database ONCE per login session
   useEffect(() => {
-    if (user) {
-      const syncRecents = async () => {
-        try {
-          const recentListingIds = useRecentStore.getState().recentListings.map(l => l.id);
-          const recentSearchQueries = useAISearchStore.getState().recentQueries.map(q => q.query);
-          
-          if (recentListingIds.length > 0 || recentSearchQueries.length > 0) {
-            await fetch('/api/user/sync-recents', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ recentListingIds, recentSearchQueries })
-            });
-          }
-        } catch (e) {
-          console.error("Failed to sync recents", e);
-        }
-      };
-      syncRecents();
+    if (!userId || syncedUserRef.current === userId) return;
+
+    const storageKey = `bt_recents_synced_${userId}`;
+    try {
+      if (typeof window !== 'undefined' && sessionStorage.getItem(storageKey) === '1') {
+        syncedUserRef.current = userId;
+        return;
+      }
+    } catch {
+      // ignore storage errors
     }
-  }, [user]);
+
+    syncedUserRef.current = userId;
+    const syncRecents = async () => {
+      try {
+        const recentListingIds = useRecentStore.getState().recentListings.map(l => l.id);
+        const recentSearchQueries = useAISearchStore.getState().recentQueries.map(q => q.query);
+
+        if (recentListingIds.length > 0 || recentSearchQueries.length > 0) {
+          const res = await fetch('/api/user/sync-recents', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ recentListingIds, recentSearchQueries })
+          });
+          if (res.ok && typeof window !== 'undefined') {
+            try { sessionStorage.setItem(storageKey, '1'); } catch {}
+          }
+        } else if (typeof window !== 'undefined') {
+          try { sessionStorage.setItem(storageKey, '1'); } catch {}
+        }
+      } catch (e) {
+        syncedUserRef.current = null;
+        console.error("Failed to sync recents", e);
+      }
+    };
+    syncRecents();
+  }, [userId]);
 
   const handleMenuOpen = () => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -83,6 +103,10 @@ const UserMenu: React.FC<UserMenuProps> = ({ user }) => {
     if (typeof window !== 'undefined') {
       localStorage.removeItem('recent-listings-storage');
       localStorage.removeItem('ai-search-history');
+      if (userId) {
+        try { sessionStorage.removeItem(`bt_recents_synced_${userId}`); } catch {}
+      }
+      syncedUserRef.current = null;
       // Also clear Zustand store immediately
       useRecentStore.getState().clearRecents();
       useAISearchStore.getState().clearQueries();

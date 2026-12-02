@@ -348,60 +348,87 @@ export function useMessagingHub(initialConversations: Conversation[] = [], isWin
     const channelName = `private-chat-${listingId}-${[currentUserId, otherUserId].sort().join("-")}`;
     const channel = pusherClient.subscribe(channelName);
 
-    channel.bind("new-message", (newMessage: Message) => {
+    const handleNewMessage = (newMessage: Message) => {
       setMessages((prev) => {
         const exists = prev.some((m) => m.id === newMessage.id);
         if (exists) return prev;
         return [...prev, newMessage];
       });
 
-      // If we are currently looking at this conversation AND the window is open, mark the new message as read immediately
-      if (isWindowActiveRef.current && 
-          activeConversation && 
-          newMessage.listingId === activeConversation.listingId && 
+      // Update conversation preview optimistically in-place instead of refetching the full inbox
+      setConversations((prev) => {
+        const idx = prev.findIndex(
+          (c) =>
+            c.listingId === newMessage.listingId &&
+            (c.tenantId === newMessage.senderId || c.tenantId === newMessage.receiverId)
+        );
+        if (idx === -1) {
+          fetchConversations();
+          return prev;
+        }
+        const next = [...prev];
+        const target = next[idx];
+        const isViewing =
+          isWindowActiveRef.current &&
+          activeConversationRef.current?.listingId === newMessage.listingId &&
+          activeConversationRef.current?.tenantId === newMessage.senderId;
+        next[idx] = {
+          ...target,
+          lastMessage: newMessage.content,
+          lastMessageTime: newMessage.createdAt,
+          unreadCount:
+            newMessage.senderId !== currentUserId && !isViewing
+              ? target.unreadCount + 1
+              : target.unreadCount,
+        };
+        const [moved] = next.splice(idx, 1);
+        return [moved, ...next];
+      });
+
+      // If we are currently looking at this conversation AND the window is open, mark read immediately
+      if (isWindowActiveRef.current &&
+          activeConversation &&
+          newMessage.listingId === activeConversation.listingId &&
           newMessage.senderId === activeConversation.tenantId) {
         markAsRead(activeConversation.listingId, activeConversation.tenantId);
       }
+    };
 
-      fetchConversations();
-    });
+    channel.bind("new-message", handleNewMessage);
 
     return () => {
+      channel.unbind?.("new-message", handleNewMessage);
       pusherClient.unsubscribe(channelName);
-      channel.unbind_all();
     };
-  }, [activeConversation, session?.user?.id, fetchConversations]);
+  }, [activeConversation, session?.user?.id, fetchConversations, markAsRead]);
 
-  // Global Real-time Notification Listener (for Badge/Inbox updates)
+  // Global Real-time Notification Listener (surgical unbind — never unbind_all on shared user channel)
   useEffect(() => {
     if (!session?.user?.id) return;
 
     const userChannelName = `private-user-${session.user.id}`;
     const userChannel = pusherClient.subscribe(userChannelName);
 
-    userChannel.bind("message-notification", (data: any) => {
-      // Something happened in the messaging world, refresh the inbox
-      fetchConversations();
-
+    const handleMessageNotif = (data: any) => {
       const activeConv = activeConversationRef.current;
-      // If we have an active chat and this notification is for that chat, refresh the messages too
-      if (activeConv && 
-          data.listingId === activeConv.listingId && 
-          (data.senderId === activeConv.tenantId || data.senderId === session.user.id)) {
-        fetchMessages(activeConv.listingId, activeConv.tenantId, true);
+      // Only refetch inbox when notification is for a conversation not currently open
+      if (!activeConv || data?.listingId !== activeConv.listingId || data?.senderId !== activeConv.tenantId) {
+        fetchConversations();
       }
-    });
+    };
 
-    userChannel.bind("inquiry-updated", () => {
+    const handleStatusRefresh = () => {
       fetchConversations();
-    });
+    };
 
-    userChannel.bind("reservation-updated", () => {
-      fetchConversations();
-    });
+    userChannel.bind("message-notification", handleMessageNotif);
+    userChannel.bind("inquiry-updated", handleStatusRefresh);
+    userChannel.bind("reservation-updated", handleStatusRefresh);
 
     return () => {
-      userChannel.unbind_all();
+      userChannel.unbind?.("message-notification", handleMessageNotif);
+      userChannel.unbind?.("inquiry-updated", handleStatusRefresh);
+      userChannel.unbind?.("reservation-updated", handleStatusRefresh);
     };
   }, [session?.user?.id, fetchConversations]);
 

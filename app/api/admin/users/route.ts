@@ -179,6 +179,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const { hasPermission } = await import("@/lib/rbac");
+    const permitted = await hasPermission(session.user.id, "MANAGE_USERS");
+    if (!permitted) {
+      return NextResponse.json(
+        ApiResponseFormatter.error('Forbidden', 'Missing permission MANAGE_USERS'),
+        { status: 403 }
+      );
+    }
+
     const body = await req.json();
     const { name, email, password, role } = body;
 
@@ -187,6 +196,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         ApiResponseFormatter.error('Missing required fields', 'Name, email, password and role are required'),
         { status: 400 }
+      );
+    }
+
+    const normalizedRole = String(role).trim().toUpperCase();
+    const ALLOWED_ROLES = ['USER', 'LANDLORD', 'ADMIN', 'SUPER_ADMIN'];
+    if (!ALLOWED_ROLES.includes(normalizedRole)) {
+      return NextResponse.json(
+        ApiResponseFormatter.error('Invalid role', 'Unsupported role value'),
+        { status: 400 }
+      );
+    }
+
+    // Prevent vertical privilege escalation: only SUPER_ADMIN can create ADMIN or SUPER_ADMIN accounts
+    if ((normalizedRole === 'ADMIN' || normalizedRole === 'SUPER_ADMIN') && session.user.role !== 'SUPER_ADMIN') {
+      return NextResponse.json(
+        ApiResponseFormatter.error('Forbidden', 'Only Super Admins can create Admin or Super Admin accounts'),
+        { status: 403 }
       );
     }
 

@@ -10,34 +10,51 @@ export default function HeroSection() {
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const handleScroll = () => {
+    let rafId: number | null = null;
+    let lastScrolled = false;
+
+    const evaluateScroll = () => {
+      rafId = null;
       const body = document.body;
-      const isLocked = body.classList.contains("fixed") || body.style.position === 'fixed' || document.documentElement.style.overflow === 'hidden';
+      const isLocked =
+        body.classList.contains("fixed") ||
+        body.style.position === "fixed" ||
+        document.documentElement.style.overflow === "hidden";
       let scrollTop = window.scrollY;
-      
+
       if (isLocked && body.style.top) {
         scrollTop = Math.abs(parseFloat(body.style.top)) || 0;
       }
 
-      setIsScrolled(scrollTop > 80);
+      const nextScrolled = scrollTop > 80;
+      if (nextScrolled !== lastScrolled) {
+        lastScrolled = nextScrolled;
+        setIsScrolled(nextScrolled);
+      }
+    };
+
+    const handleScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(evaluateScroll);
     };
 
     // Initial check
-    handleScroll();
+    evaluateScroll();
 
-    window.addEventListener("scroll", handleScroll);
-    
-    // Also listen to DOM mutations to catch when a modal locks the body
+    window.addEventListener("scroll", handleScroll, { passive: true });
+
+    // Listen to DOM mutations to catch when a modal locks the body
     const observer = new MutationObserver(() => {
       handleScroll();
     });
-    
+
     observer.observe(document.body, {
       attributes: true,
-      attributeFilter: ['class', 'style']
+      attributeFilter: ["class", "style"],
     });
 
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       window.removeEventListener("scroll", handleScroll);
       observer.disconnect();
     };
@@ -51,46 +68,33 @@ export default function HeroSection() {
       {/* Light Mode - Bold Base Gradient Atmosphere */}
       <div className="absolute inset-0 dark:hidden bg-gradient-to-br from-[#e6f4f1] via-[#f0f9ff] to-[#f8fafc]" />
 
-      {/* Light Mode - Intense Green Glow Layer */}
-      <div 
-        className="absolute inset-0 dark:hidden opacity-[0.25] pointer-events-none"
-        style={{ background: "radial-gradient(ellipse at 20% 35%, #86efac 0%, transparent 55%)" }}
+      {/* Light Mode - Multi-stop Radial Atmosphere (zero-blur GPU-friendly replacement for stacked blur-[120px] layers) */}
+      <div
+        className="absolute inset-0 dark:hidden pointer-events-none"
+        style={{
+          background: [
+            "radial-gradient(ellipse 60% 50% at 50% 25%, rgba(187, 247, 208, 0.42) 0%, transparent 70%)",
+            "radial-gradient(ellipse 55% 40% at 50% 78%, rgba(186, 230, 253, 0.36) 0%, transparent 70%)",
+            "radial-gradient(ellipse 45% 45% at 20% 35%, rgba(134, 239, 172, 0.22) 0%, transparent 60%)",
+            "radial-gradient(ellipse 50% 45% at 90% 90%, rgba(125, 211, 252, 0.18) 0%, transparent 60%)",
+            "radial-gradient(circle at 50% 28%, rgba(255, 255, 255, 0.55) 0%, transparent 62%)",
+          ].join(", "),
+        }}
       />
 
-      {/* Light Mode - Vibrant Blue Atmospheric Layer */}
-      <div 
-        className="absolute inset-0 dark:hidden opacity-[0.2] pointer-events-none"
-        style={{ background: "radial-gradient(ellipse at 90% 90%, #7dd3fc 0%, transparent 60%)" }}
-      />
-
-      {/* Light Mode - Blurred Green Shape Behind Headline */}
-      <div 
-        className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-[1000px] h-[600px] dark:hidden blur-[80px] md:blur-[120px] opacity-[0.45] pointer-events-none transform-gpu"
-        style={{ background: "radial-gradient(ellipse, #bbf7d0 0%, transparent 70%)" }}
-      />
-
-      {/* Light Mode - Blurred Blue Shape Behind Search Bar */}
-      <div 
-        className="absolute bottom-32 left-1/2 -translate-x-1/2 w-full max-w-[900px] h-[400px] dark:hidden blur-[70px] md:blur-[100px] opacity-[0.4] pointer-events-none transform-gpu"
-        style={{ background: "radial-gradient(ellipse, #bae6fd 0%, transparent 70%)" }}
+      {/* Dark Mode - Soft Radial Highlight (zero-blur GPU-friendly) */}
+      <div
+        className="absolute inset-0 hidden dark:block pointer-events-none"
+        style={{
+          background: [
+            "radial-gradient(ellipse 65% 55% at 50% 25%, rgba(30, 41, 59, 0.45) 0%, transparent 70%)",
+            "radial-gradient(ellipse 55% 45% at 50% 78%, rgba(47, 125, 109, 0.16) 0%, transparent 70%)",
+          ].join(", "),
+        }}
       />
 
       {/* Enhanced Vignette */}
       <div className="absolute inset-0 bg-gradient-to-br from-transparent via-transparent to-black/20 dark:to-black/30 pointer-events-none" />
-
-      {/* Noise Texture - More Visible */}
-      <div
-        className="absolute inset-0 opacity-[0.06] dark:opacity-[0.06] pointer-events-none"
-        style={{
-          backgroundImage: `url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")`,
-        }}
-      />
-
-      {/* Main Radial Highlight Behind Headline */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] md:w-[1400px] h-[800px] md:h-[1400px] bg-white/40 dark:bg-gray-800/30 rounded-full blur-[80px] md:blur-[120px] pointer-events-none transform-gpu opacity-80" />
-
-      {/* Secondary Radial Light for Search Bar */}
-      <div className="absolute bottom-32 left-1/2 -translate-x-1/2 w-[600px] md:w-[1000px] h-[400px] md:h-[600px] bg-white/40 dark:bg-gray-800/20 rounded-full blur-[60px] md:blur-[100px] pointer-events-none transform-gpu opacity-80" />
 
       <motion.div
         className="relative main-container h-full min-h-[460px] md:min-h-[550px] flex flex-col items-center justify-between"

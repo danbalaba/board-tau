@@ -27,10 +27,9 @@ const KEYWORD_MAP: Record<string, string> = {
   'reviews & ratings': 'reviews ratings feedback student reviews stars comments testimonials',
   'system monitoring': 'system monitoring audit logs activity security events history records audit trail',
   'audit logs': 'audit logs activity security events history monitoring records inspect audit trail',
-  'platform configuration': 'platform configuration property amenities settings features backup',
+  'platform configuration': 'platform configuration property amenities settings features',
   'property configuration': 'property configuration amenities room types rules housing settings property config room setup',
   'feature flags': 'feature flags toggles beta experiments settings switches',
-  'system backup': 'system backup database snapshot restore export data backups save',
 };
 
 export default function KBar({ children }: { children: React.ReactNode }) {

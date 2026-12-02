@@ -72,7 +72,8 @@ export function useListingsReview(params?: ListingsReviewQueryParams) {
 
       return data;
     },
-    refetchInterval: 180000, // Background sync every 3 minutes (saves serverless CPU)
+    refetchInterval: 300000, // Background sync every 5 minutes while tab is active
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     retry: 3,
   });

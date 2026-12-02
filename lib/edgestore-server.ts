@@ -41,7 +41,7 @@ export function extractEdgeStoreRealUrl(url: string): string {
  * and swallows errors to ensure DB operations are never aborted by file cleanup failures.
  */
 export async function safeDeleteEdgeStoreFile(
-  bucketName: 'publicFiles' | 'identityDocs' | 'reviewMedia' | 'cronBackups' | 'reportAudits' | string,
+  bucketName: 'publicFiles' | 'identityDocs' | 'reviewMedia' | 'reportAudits' | string,
   rawUrl: string
 ): Promise<boolean> {
   try {
@@ -76,7 +76,7 @@ export async function safeDeleteEdgeStoreFile(
  * Safely deletes multiple files in parallel using Promise.allSettled.
  */
 export async function safeDeleteEdgeStoreFiles(
-  bucketName: 'publicFiles' | 'identityDocs' | 'reviewMedia' | 'cronBackups' | 'reportAudits' | string,
+  bucketName: 'publicFiles' | 'identityDocs' | 'reviewMedia' | 'reportAudits' | string,
   urls: (string | null | undefined)[]
 ): Promise<void> {
   const validUrls = Array.from(

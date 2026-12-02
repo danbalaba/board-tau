@@ -49,7 +49,7 @@ export async function PUT(
     if (inquiry.status !== "PENDING") {
       return NextResponse.json(
         { message: "Only pending inquiries can be cancelled" },
-        { status: 400 }
+        { status: 409 }
       );
     }
 
@@ -57,16 +57,25 @@ export async function PUT(
     const body = await request.json();
     const { reason } = body;
 
-    // Update the inquiry status to CANCELLED
-    const updatedInquiry = await db.inquiry.update({
-      where: { id: inquiryId },
+    // Atomic state claim: guarantees double-click cancel can NEVER record duplicate strikes or emails
+    const claimed = await db.inquiry.updateMany({
+      where: { id: inquiryId, userId: user.id, status: "PENDING" },
       data: {
         status: "CANCELLED",
-        cancellationReason: reason || "No reason specified"
+        cancellationReason: reason || "No reason specified",
       },
     });
 
-    // Record a strike for the user
+    if (claimed.count === 0) {
+      return NextResponse.json(
+        { message: "This inquiry has already been cancelled or processed." },
+        { status: 409 }
+      );
+    }
+
+    const updatedInquiry = await db.inquiry.findUnique({ where: { id: inquiryId } });
+
+    // Record a single strike for the user
     await recordCancellationStrike(user.id, inquiryId, `Cancelled inquiry for ${inquiry.listing.title}: ${reason || "No reason specified"}`);
 
     // Broadcast Real-time Status Change

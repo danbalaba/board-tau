@@ -67,7 +67,9 @@ export function useExecutiveOverview(range: string = '30d') {
 
       return data;
     },
-    refetchInterval: 300000, // Refetch every 5 minutes
+    refetchInterval: 300000, // Refetch every 5 minutes only while tab is visible
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
     retry: 3,
   });
 }

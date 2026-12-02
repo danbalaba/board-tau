@@ -18,15 +18,6 @@ import { getDynamicIcon } from "@/lib/iconResolver";
 import { useResponsiveToast } from "@/components/common/ResponsiveToast";
 import HelpTooltip from "@/components/common/HelpTooltip";
 
-import { Swiper, SwiperSlide } from 'swiper/react';
-import { Navigation, Pagination } from 'swiper/modules';
-// @ts-ignore
-import 'swiper/css';
-// @ts-ignore
-import 'swiper/css/navigation';
-// @ts-ignore
-import 'swiper/css/pagination';
-
 let lastToastTime = 0;
 
 interface ListingCardProps {
@@ -185,6 +176,23 @@ const ListingCard: React.FC<ListingCardProps> = ({
   const isCompareMode = pathname === "/favorites";
   const isSelectedForCompare = selectedListingIds.includes(data.id);
   const [isLimitError, setIsLimitError] = React.useState(false);
+  const [activeSlide, setActiveSlide] = React.useState(0);
+
+  const safeSlideIndex = allImages.length > 0 ? activeSlide % allImages.length : 0;
+
+  const handlePrevSlide = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (allImages.length <= 1) return;
+    setActiveSlide((prev) => (prev - 1 + allImages.length) % allImages.length);
+  };
+
+  const handleNextSlide = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (allImages.length <= 1) return;
+    setActiveSlide((prev) => (prev + 1) % allImages.length);
+  };
 
   const handleCompareClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -223,11 +231,11 @@ const ListingCard: React.FC<ListingCardProps> = ({
               e.preventDefault();
             }
           }}
-          className={`flex flex-col gap-0 w-full h-full p-2 md:p-2.5 bg-white dark:bg-slate-800/40 backdrop-blur-sm border rounded-[1.5rem] md:rounded-[2rem] md:group-hover/card:bg-primary/5 md:dark:group-hover/card:bg-slate-800/60 md:group-hover/card:border-primary/30 md:group-hover/card:shadow-2xl md:group-hover/card:shadow-primary/5 transition-all duration-300 ${
+          className={`flex flex-col gap-0 w-full h-full p-2 md:p-2.5 bg-white dark:bg-slate-800/80 border rounded-[1.5rem] md:rounded-[2rem] md:group-hover/card:bg-primary/5 md:dark:group-hover/card:bg-slate-800 md:group-hover/card:border-primary/30 md:group-hover/card:shadow-2xl md:group-hover/card:shadow-primary/5 transition-all duration-300 ${
             isLimitError
               ? 'border-rose-500 ring-4 ring-rose-500/40 shadow-xl shadow-rose-500/20 bg-rose-500/5 dark:bg-rose-950/30 z-40'
               : isHeld 
-                ? 'border-primary/50 shadow-2xl shadow-primary/30 bg-primary/5 dark:bg-slate-800/80 z-40' 
+                ? 'border-primary/50 shadow-2xl shadow-primary/30 bg-primary/5 dark:bg-slate-800/95 z-40' 
                 : 'border-slate-200 dark:border-slate-700/50'
           }`}
           initial={{ opacity: 0, y: 15 }}
@@ -237,6 +245,8 @@ const ListingCard: React.FC<ListingCardProps> = ({
             scale: 1,
             x: [-8, 8, -6, 6, -4, 4, -2, 2, 0]
           } : isHighlighted && !isHeld ? { 
+            opacity: 1,
+            y: 0,
             scale: [1, 1.015, 1],
             boxShadow: [
               "0 0 0 0px rgba(16, 185, 129, 0)",
@@ -255,12 +265,12 @@ const ListingCard: React.FC<ListingCardProps> = ({
               ease: "easeInOut",
               repeatDelay: isHighlighted && !isHeld ? 1 : 0
             },
-            boxShadow: { 
+            boxShadow: isHighlighted && !isHeld ? { 
               duration: 2, 
               repeat: Infinity, 
               ease: "easeInOut",
               repeatDelay: 1
-            }
+            } : { duration: 0.2 }
           }}
         >
           {/* ── Image Container (Screenshot Layout) ── */}
@@ -272,7 +282,7 @@ const ListingCard: React.FC<ListingCardProps> = ({
                   initial={{ opacity: 0, y: -8, scale: 0.9, x: "-50%" }}
                   animate={{ opacity: 1, y: 0, scale: 1, x: "-50%" }}
                   exit={{ opacity: 0, y: -8, scale: 0.9, x: "-50%" }}
-                  className="absolute top-3 left-1/2 z-50 bg-rose-600/95 backdrop-blur-md text-white font-black text-[11px] uppercase tracking-wider py-1.5 px-3.5 rounded-full shadow-2xl border border-rose-400 flex items-center justify-center gap-1.5 whitespace-nowrap pointer-events-none"
+                  className="absolute top-3 left-1/2 z-50 bg-rose-600/95 text-white font-black text-[11px] uppercase tracking-wider py-1.5 px-3.5 rounded-full shadow-2xl border border-rose-400 flex items-center justify-center gap-1.5 whitespace-nowrap pointer-events-none"
                 >
                   <AlertTriangle size={14} className="animate-pulse shrink-0 text-amber-300" />
                   <span>Max 3 Selected!</span>
@@ -280,35 +290,53 @@ const ListingCard: React.FC<ListingCardProps> = ({
               )}
             </AnimatePresence>
             {allImages.length > 1 ? (
-              <Swiper
-                modules={[Navigation, Pagination]}
-                navigation={{
-                  prevEl: `.swiper-prev-${data.id}`,
-                  nextEl: `.swiper-next-${data.id}`,
-                }}
-                pagination={{ clickable: true, dynamicBullets: true }}
-                className="w-full h-full pb-0 custom-card-swiper"
-              >
-                {allImages.map((imgUrl, idx) => (
-                  <SwiperSlide key={idx} className="h-full w-full">
-                    <SafeImage src={imgUrl} priority={priority && idx === 0} alt={`${data.title} - Boarding House near TAU Camiling Tarlac (Photo ${idx + 1})`} />
-                  </SwiperSlide>
-                ))}
-                
-                {/* Custom Nav Buttons */}
-                <div 
-                  className={`swiper-prev-${data.id} absolute left-2 top-1/2 -translate-y-1/2 z-[60] w-7 h-7 bg-white/90 dark:bg-slate-800/90 backdrop-blur-md border border-slate-200/50 dark:border-slate-700/50 text-slate-800 dark:text-slate-100 rounded-full flex items-center justify-center shadow-md cursor-pointer opacity-100 sm:opacity-0 sm:group-hover/swiper:opacity-100 transition-all hover:scale-110 hover:bg-white dark:hover:bg-slate-700`}
-                  onClick={(e: any) => { e.preventDefault(); e.stopPropagation(); }}
+              <div className="relative w-full h-full">
+                <SafeImage
+                  src={allImages[safeSlideIndex]}
+                  priority={priority && safeSlideIndex === 0}
+                  alt={`${data.title} - Boarding House near TAU Camiling Tarlac (Photo ${safeSlideIndex + 1})`}
+                />
+
+                {/* Lightweight Nav Buttons */}
+                <button
+                  type="button"
+                  aria-label="Previous photo"
+                  className="absolute left-2 top-1/2 -translate-y-1/2 z-[60] w-7 h-7 bg-white/95 dark:bg-slate-800/95 border border-slate-200/70 dark:border-slate-700/70 text-slate-800 dark:text-slate-100 rounded-full flex items-center justify-center shadow-md cursor-pointer opacity-100 sm:opacity-0 sm:group-hover/swiper:opacity-100 transition-all hover:scale-110 hover:bg-white dark:hover:bg-slate-700"
+                  onClick={handlePrevSlide}
                 >
                   <ChevronLeft size={16} className="text-slate-800 dark:text-slate-100 -ml-0.5" />
-                </div>
-                <div 
-                  className={`swiper-next-${data.id} absolute right-2 top-1/2 -translate-y-1/2 z-[60] w-7 h-7 bg-white/90 dark:bg-slate-800/90 backdrop-blur-md border border-slate-200/50 dark:border-slate-700/50 text-slate-800 dark:text-slate-100 rounded-full flex items-center justify-center shadow-md cursor-pointer opacity-100 sm:opacity-0 sm:group-hover/swiper:opacity-100 transition-all hover:scale-110 hover:bg-white dark:hover:bg-slate-700`}
-                  onClick={(e: any) => { e.preventDefault(); e.stopPropagation(); }}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Next photo"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 z-[60] w-7 h-7 bg-white/95 dark:bg-slate-800/95 border border-slate-200/70 dark:border-slate-700/70 text-slate-800 dark:text-slate-100 rounded-full flex items-center justify-center shadow-md cursor-pointer opacity-100 sm:opacity-0 sm:group-hover/swiper:opacity-100 transition-all hover:scale-110 hover:bg-white dark:hover:bg-slate-700"
+                  onClick={handleNextSlide}
                 >
                   <ChevronRight size={16} className="text-slate-800 dark:text-slate-100 -mr-0.5" />
+                </button>
+
+                {/* Lightweight Pagination Dots */}
+                <div className="absolute bottom-2.5 right-3 z-20 flex items-center gap-1 pointer-events-auto">
+                  {allImages.slice(0, 5).map((_, idx) => {
+                    const isActive = idx === safeSlideIndex || (idx === 4 && safeSlideIndex >= 4);
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        aria-label={`View photo ${idx + 1}`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setActiveSlide(idx);
+                        }}
+                        className={`h-1.5 rounded-full transition-all ${
+                          isActive ? "w-3.5 bg-white shadow-sm" : "w-1.5 bg-white/60 hover:bg-white/90"
+                        }`}
+                      />
+                    );
+                  })}
                 </div>
-              </Swiper>
+              </div>
             ) : (
               <SafeImage
                 src={displayImage}
@@ -319,25 +347,25 @@ const ListingCard: React.FC<ListingCardProps> = ({
 
             <div className="absolute top-3 left-3 z-20 flex flex-col gap-1">
               {isNew && (
-                <div className="bg-primary/90 backdrop-blur-md text-white px-2 py-0.5 rounded-md shadow-lg text-[8px] font-black uppercase tracking-wider w-fit flex items-center gap-1 border border-white/20">
+                <div className="bg-primary/95 text-white px-2 py-0.5 rounded-md shadow-lg text-[8px] font-black uppercase tracking-wider w-fit flex items-center gap-1 border border-white/20">
                   <Sparkles size={8} />
                   NEW
                 </div>
               )}
               {isTopRated && (
-                <div className="bg-amber-500/90 backdrop-blur-md text-white px-2 py-0.5 rounded-md shadow-lg text-[8px] font-black uppercase tracking-wider w-fit flex items-center gap-1 border border-white/20">
+                <div className="bg-amber-500/95 text-white px-2 py-0.5 rounded-md shadow-lg text-[8px] font-black uppercase tracking-wider w-fit flex items-center gap-1 border border-white/20">
                   <Star size={8} className="fill-white" />
                   TOP RATED
                 </div>
               )}
               {isVerified && (
-                <div className="bg-blue-500/90 backdrop-blur-md text-white px-2 py-0.5 rounded-md shadow-lg text-[8px] font-black uppercase tracking-wider w-fit flex items-center gap-1 border border-white/20">
+                <div className="bg-blue-500/95 text-white px-2 py-0.5 rounded-md shadow-lg text-[8px] font-black uppercase tracking-wider w-fit flex items-center gap-1 border border-white/20">
                   <CheckCircle size={8} />
                   VERIFIED
                 </div>
               )}
               {isPopular && (
-                <div className="bg-rose-500/90 backdrop-blur-md text-white px-2 py-0.5 rounded-md shadow-lg text-[8px] font-black uppercase tracking-wider w-fit flex items-center gap-1 border border-white/20">
+                <div className="bg-rose-500/95 text-white px-2 py-0.5 rounded-md shadow-lg text-[8px] font-black uppercase tracking-wider w-fit flex items-center gap-1 border border-white/20">
                   <Flame size={8} />
                   POPULAR
                 </div>
@@ -358,12 +386,12 @@ const ListingCard: React.FC<ListingCardProps> = ({
                   onClick={handleCompareClick}
                   animate={isLimitError ? { x: [-4, 4, -3, 3, -1, 1, 0], scale: [1, 1.15, 1] } : {}}
                   transition={{ duration: 0.35 }}
-                  className={`p-1.5 rounded-full backdrop-blur-md transition-all flex items-center justify-center ${
+                  className={`p-1.5 rounded-full transition-all flex items-center justify-center ${
                     isLimitError
                       ? "bg-rose-500 text-white shadow-lg shadow-rose-500/40 border border-rose-400 ring-4 ring-rose-500/30"
                       : isSelectedForCompare 
                         ? "bg-primary text-white shadow-lg border border-primary/50" 
-                        : "bg-white/80 dark:bg-slate-800/80 hover:bg-white text-slate-600 dark:text-slate-300 shadow-sm border border-slate-200 dark:border-slate-700"
+                        : "bg-white/95 dark:bg-slate-800/95 hover:bg-white text-slate-600 dark:text-slate-300 shadow-sm border border-slate-200 dark:border-slate-700"
                   }`}
                   title={isSelectedForCompare ? "Remove from compare" : "Add to compare"}
                 >
@@ -378,7 +406,7 @@ const ListingCard: React.FC<ListingCardProps> = ({
               {propType?.name && (
                 <div 
                   title={propType.name}
-                  className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md text-slate-800 dark:text-slate-200 px-2 py-0.5 md:px-2.5 md:py-1 rounded-md border border-slate-200/80 dark:border-slate-700/60 shadow-sm flex items-center gap-1.5 pointer-events-auto max-w-[95%]"
+                  className="bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-200 px-2 py-0.5 md:px-2.5 md:py-1 rounded-md border border-slate-200/80 dark:border-slate-700/60 shadow-sm flex items-center gap-1.5 pointer-events-auto max-w-[95%]"
                 >
                   <PropertyIcon size={12} className="text-primary shrink-0" />
                   <span className="text-[9px] md:text-[10px] font-extrabold uppercase tracking-wide truncate">
@@ -388,7 +416,7 @@ const ListingCard: React.FC<ListingCardProps> = ({
               )}
 
               {/* Price Pill */}
-              <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md text-slate-900 dark:text-white px-2 py-0.5 md:px-2.5 md:py-1 rounded-md border border-slate-200/80 dark:border-slate-700/60 shadow-sm flex items-center gap-1 font-black text-[9.5px] md:text-xs pointer-events-auto">
+              <div className="bg-white/95 dark:bg-slate-900/95 text-slate-900 dark:text-white px-2 py-0.5 md:px-2.5 md:py-1 rounded-md border border-slate-200/80 dark:border-slate-700/60 shadow-sm flex items-center gap-1 font-black text-[9.5px] md:text-xs pointer-events-auto">
                 {!reservation && !(propType?.isFlatRate) && (
                   <span className="text-[8px] md:text-[9px] text-slate-500 font-bold uppercase tracking-tight">From</span>
                 )}

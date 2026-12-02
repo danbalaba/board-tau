@@ -1,6 +1,7 @@
 "use client";
 import React, { useState, useMemo, useEffect, useTransition, useCallback } from "react";
 import { User } from "next-auth";
+import { useSession } from "next-auth/react";
 import { useResponsiveToast } from "@/components/common/ResponsiveToast";
 import posthog from "posthog-js";
 import { useRouter } from "next/navigation";
@@ -54,7 +55,7 @@ interface ListingDetailsClientProps {
     startDate: Date;
     endDate: Date;
   }[];
-  user: (User & { id: string }) | undefined;
+  user?: (User & { id: string }) | undefined;
   title: string;
   owner: {
     id: string;
@@ -136,7 +137,7 @@ const ListingDetailsClient: React.FC<ListingDetailsClientProps> = ({
   id,
   price,
   reservations = [],
-  user,
+  user: userProp,
   title,
   owner,
   categories: listingCategories,
@@ -159,6 +160,8 @@ const ListingDetailsClient: React.FC<ListingDetailsClientProps> = ({
   kitchenSetup,
   bathroomSetup,
 }) => {
+  const sessionHook = useSession();
+  const user = userProp ?? (sessionHook?.data?.user as (User & { id: string }) | undefined);
   const { attributes, resolveAmenityName } = useDynamicAttributes();
   const [dbSubGroups, setDbSubGroups] = useState<any[]>(() => getSyncSubGroups() || []);
   const [isMounted, setIsMounted] = useState(false);
@@ -689,18 +692,24 @@ const ListingDetailsClient: React.FC<ListingDetailsClientProps> = ({
     }
 
     try {
+      const { idempotencyKey, ...restFormData } = formData || {};
       const inquiryData = {
-        ...formData,
+        ...restFormData,
         listingId: id,
         userId: user.id,
       };
 
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (typeof idempotencyKey === "string" && idempotencyKey.trim()) {
+        headers["Idempotency-Key"] = idempotencyKey.trim();
+      }
+
       // Create inquiry instead of reservation
       const response = await fetch("/api/inquiries", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers,
         body: JSON.stringify(inquiryData),
       });
 

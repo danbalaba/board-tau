@@ -23,19 +23,31 @@ export async function POST(req: Request) {
     }
 
     let userId = (session.user as any).id;
-    let userRole = (session.user as any).role || 'LANDLORD';
+    let userRole = (session.user as any).role as string | undefined;
 
-    if (!userId) {
+    if (!userId || !userRole) {
       const user = await db.user.findUnique({
-        where: { email: session.user.email || '' },
+        where: userId ? { id: userId } : { email: session.user.email || '' },
         select: { id: true, role: true }
       });
       userId = user?.id;
-      if (user?.role) userRole = user.role;
+      userRole = user?.role;
     }
 
     if (!userId) {
       return NextResponse.json({ error: 'User ID not found' }, { status: 400 });
+    }
+
+    const ALLOWED_AUDIT_ROLES = ['LANDLORD', 'ADMIN', 'SUPER_ADMIN'];
+    if (!userRole || !ALLOWED_AUDIT_ROLES.includes(userRole.toUpperCase())) {
+      return NextResponse.json(
+        { error: 'Forbidden: Only landlords and administrators can publish audit reports.' },
+        { status: 403 }
+      );
+    }
+
+    if (pdfBase64 && typeof pdfBase64 === 'string' && Buffer.byteLength(pdfBase64, 'base64') > 10 * 1024 * 1024) {
+      return NextResponse.json({ error: 'Report PDF exceeds maximum size limit (10 MB).' }, { status: 413 });
     }
 
     let pdfUrl: string | null = null;

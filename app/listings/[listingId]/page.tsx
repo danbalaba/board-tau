@@ -1,19 +1,20 @@
 import React from "react";
 import { Metadata } from "next";
 
-export const dynamic = 'force-dynamic';
+// 5-minute on-demand Edge ISR: user session & favorites hydrate client-side
+export const revalidate = 300;
+export const dynamicParams = true;
+
+export async function generateStaticParams() {
+  return [];
+}
 
 import EmptyState from "@/components/common/EmptyState";
 import ListingGallery from "@/components/listings/detail/ListingGallery";
 import ListingHeader from "@/components/listings/detail/ListingHeader";
 import ListingDetailsClient from "@/components/listings/detail/ListingDetailsClient";
-import ListingReviews from "@/components/listings/detail/ListingReviews";
 
-import { getCurrentUser } from "@/services/user";
 import { getListingById } from "@/services/user/listings";
-import { getFavorites } from "@/services/user/favorites/favorite";
-
-import { db } from "@/lib/db";
 import { calculateAverageRating, getListingUrl } from "@/utils/helper";
 
 interface IParams {
@@ -58,8 +59,6 @@ export async function generateMetadata({ params }: { params: Promise<IParams> })
 const ListingPage = async ({ params }: { params: Promise<IParams> }) => {
   const { listingId } = await params;
   const listing = await getListingById(listingId);
-  const currentUser = await getCurrentUser();
-  const favoriteIds = currentUser ? await getFavorites() : [];
 
   if (!listing) return <EmptyState />;
 
@@ -200,16 +199,21 @@ const ListingPage = async ({ params }: { params: Promise<IParams> }) => {
     } : {})
   };
 
+  const safeJsonLd = JSON.stringify(jsonLd)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026");
+
   return (
     <div className="bg-white dark:bg-gray-900 transition-colors duration-300">
       {/* Schema Markup */}
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLd }}
       />
       
       {/* Gallery Section - Full Width */}
-      <ListingGallery title={title} images={normalizedImages} listingId={id} hasFavorited={favoriteIds.includes(id)} />
+      <ListingGallery title={title} images={normalizedImages} listingId={id} hasFavorited={false} />
 
       {/* Main Content - Centered Container */}
       <div className="max-w-6xl mx-auto px-4 md:px-8 lg:px-12 py-8 md:py-12">
@@ -221,7 +225,7 @@ const ListingPage = async ({ params }: { params: Promise<IParams> }) => {
           rating={actualRating || 0}
           reviewCount={listing.reviews?.length || 0}
           listingId={id}
-          hasFavorited={favoriteIds.includes(id)}
+          hasFavorited={false}
           categories={categoriesData}
         />
 
@@ -230,7 +234,7 @@ const ListingPage = async ({ params }: { params: Promise<IParams> }) => {
             id={id}
             price={price}
             reservations={reservations}
-            user={currentUser}
+            user={undefined}
             title={title}
             owner={owner}
             categories={categoriesData}
@@ -260,7 +264,13 @@ const ListingPage = async ({ params }: { params: Promise<IParams> }) => {
                 amenities: [...(r.amenityNames || []), ...roomAmenities],
                 kitchenSetup: r.kitchenSetup || r.kitchenType || (listing as any).kitchenSetup || (listing.businessInfo as any)?.kitchenSetup || (listing.businessInfo as any)?.kitchenFacility || null,
                 bathroomArrangement: r.bathroomArrangement || r.bathroomSetup || (listing as any).bathroomSetup || (listing.businessInfo as any)?.bathroomSetup || null,
-                listing: listing,
+                listing: {
+                  id,
+                  title,
+                  propertyType: listing.propertyType ? { name: listing.propertyType.name } : null,
+                  kitchenSetup: (listing as any).kitchenSetup || (listing.businessInfo as any)?.kitchenSetup || (listing.businessInfo as any)?.kitchenFacility || null,
+                  bathroomSetup: (listing as any).bathroomSetup || (listing.businessInfo as any)?.bathroomSetup || null,
+                },
               };
             })}
             region={region}

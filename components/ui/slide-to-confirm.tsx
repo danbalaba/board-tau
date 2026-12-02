@@ -24,6 +24,8 @@ interface SlideToConfirmProps {
   disabled?: boolean;
   /** Stretch to fill parent container width */
   fullWidth?: boolean;
+  /** Allow clicking a confirmed slider to reset it (defaults to false to prevent accidental double-triggers) */
+  allowClickReset?: boolean;
 }
 
 export function SlideToConfirm({
@@ -36,11 +38,13 @@ export function SlideToConfirm({
   icon,
   disabled = false,
   fullWidth = false,
+  allowClickReset = false,
 }: SlideToConfirmProps) {
   const [state, setState] = useState<"idle" | "loading" | "success">("idle");
   const [isDragging, setIsDragging] = useState(false);
   const [measuredWidth, setMeasuredWidth] = useState(width);
   const containerRef = useRef<HTMLDivElement>(null);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     if (!fullWidth || !containerRef.current) return;
@@ -69,15 +73,17 @@ export function SlideToConfirm({
 
   const handleDragEnd = async () => {
     setIsDragging(false);
-    if (state !== "idle" || disabled) return;
+    if (state !== "idle" || disabled || inFlightRef.current) return;
 
     if (x.get() >= trackWidth * 0.9) {
+      inFlightRef.current = true;
       animate(x, trackWidth, { type: "spring", stiffness: 400, damping: 30 });
       setState("loading");
       try {
         await onConfirm();
         setState("success");
       } catch {
+        inFlightRef.current = false;
         setState("idle");
         animate(x, 0, { type: "spring", stiffness: 400, damping: 30 });
       }
@@ -87,7 +93,8 @@ export function SlideToConfirm({
   };
 
   const handleReset = () => {
-    if (state === "success") {
+    if (allowClickReset && state === "success" && !disabled) {
+      inFlightRef.current = false;
       setState("idle");
       animate(x, 0, { type: "spring", stiffness: 400, damping: 30 });
     }
@@ -100,7 +107,7 @@ export function SlideToConfirm({
       ref={containerRef}
       className={cn(
         "relative flex items-center justify-center overflow-hidden rounded-2xl bg-gray-100 dark:bg-gray-800 select-none transition-opacity",
-        state === "success" ? "cursor-pointer" : "",
+        allowClickReset && state === "success" ? "cursor-pointer" : "",
         disabled ? "opacity-50 cursor-not-allowed" : "",
         className
       )}

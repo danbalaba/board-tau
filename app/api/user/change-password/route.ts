@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { changeUserPassword } from '@/services/user/profile';
+import { validatePassword } from '@/lib/validators';
 
 export async function POST(request: NextRequest) {
   try {
@@ -19,9 +20,17 @@ export async function POST(request: NextRequest) {
     const data = await request.json();
     const { oldPassword, newPassword } = data;
 
-    if (!newPassword) {
+    if (!newPassword || typeof newPassword !== 'string') {
       return NextResponse.json(
         { error: 'New password is required' },
+        { status: 400 }
+      );
+    }
+
+    const strengthError = validatePassword(newPassword);
+    if (strengthError) {
+      return NextResponse.json(
+        { error: strengthError },
         { status: 400 }
       );
     }
@@ -39,12 +48,13 @@ export async function POST(request: NextRequest) {
       "User not found",
       "User does not have a password set",
       "You cannot reuse a recently used password.",
+      "This password is too common/easy to guess. Please choose a stronger one.",
       "Security Lock"
     ];
 
     let message = 'An unexpected error occurred. Please try again later.';
     
-    if (safeMessages.includes(error.message) || error.message.includes('Please wait')) {
+    if (safeMessages.includes(error.message) || error.message?.includes('Please wait')) {
       message = error.message;
     }
 

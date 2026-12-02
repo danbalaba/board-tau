@@ -73,19 +73,37 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ li
       );
     }
 
-    // Process the decision
+    // Atomic claim: prevent double-click moderation duplicating emails/notifications/logs
     const status = action === 'approve' ? 'ACTIVE' : 'REJECTED';
 
-    const updatedListing = await db.listing.update({
-      where: { id },
+    const claimed = await db.listing.updateMany({
+      where: {
+        id,
+        status: { not: status },
+      },
       data: {
-        status: action === 'approve' ? 'ACTIVE' : 'REJECTED',
+        status,
         updatedAt: new Date(),
         approvedAt: action === 'approve' ? new Date() : null,
         approvedBy: action === 'approve' ? session.user.id : null,
         rejectionReason: action === 'reject' ? (reason || 'Listing does not meet platform verification standards') : null,
       },
     });
+
+    if (claimed.count === 0) {
+      return NextResponse.json(
+        ApiResponseFormatter.error('Conflict', `Listing is already ${status.toLowerCase()} or does not exist.`),
+        { status: 409 }
+      );
+    }
+
+    const updatedListing = await db.listing.findUnique({ where: { id } });
+    if (!updatedListing) {
+      return NextResponse.json(
+        ApiResponseFormatter.error('Not Found', 'Listing not found'),
+        { status: 404 }
+      );
+    }
 
     // Log the admin action
     await logAdminAction({

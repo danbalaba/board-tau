@@ -1,5 +1,4 @@
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import type { jsPDF as JsPDFInstance } from 'jspdf';
 import { formatDate } from '@/lib/utils';
 
 const PRIMARY_TEAL: [number, number, number] = [47, 125, 109]; // #2F7D6D
@@ -43,7 +42,7 @@ const loadLogoImage = (): Promise<HTMLImageElement | null> => {
   });
 };
 
-const drawSectionTitle = (doc: jsPDF, title: string, y: number) => {
+const drawSectionTitle = (doc: JsPDFInstance, title: string, y: number) => {
   doc.setFillColor(...PRIMARY_TEAL);
   doc.roundedRect(14, y - 4, 3, 5, 0.8, 0.8, 'F');
   doc.setFont('helvetica', 'bold');
@@ -57,7 +56,13 @@ export const generateLeaseContractPDF = async (
   data: LeaseContractData,
   returnBlob: boolean = false
 ): Promise<Blob | void> => {
-  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const [jspdfMod, autoTableMod] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+  const JsPDFCtor = jspdfMod.jsPDF || (jspdfMod as any).default;
+  const autoTable = autoTableMod.default || (autoTableMod as any);
+  const doc = new JsPDFCtor({ unit: 'mm', format: 'a4' });
   const isAccepted = Boolean(data.isAccepted);
   const rawTenant = (data.tenantName || '').trim();
   const displayTenantName = (!rawTenant || rawTenant === '[APPLICANT TENANT]')

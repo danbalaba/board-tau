@@ -5,6 +5,7 @@ import LayoutContentClient from '../LayoutContentClient';
 // Mock dependencies
 jest.mock('next/navigation', () => ({
   usePathname: jest.fn(),
+  useRouter: jest.fn(() => ({ replace: jest.fn(), push: jest.fn(), refresh: jest.fn() })),
 }));
 
 jest.mock('@/components/navbar', () => () => <div data-testid="navbar">Navbar</div>);

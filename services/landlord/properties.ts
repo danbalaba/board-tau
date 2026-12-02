@@ -628,64 +628,133 @@ export const updateProperty = async (propertyId: string, data: any) => {
       };
     }
 
-    if (rooms !== undefined) {
-      updateData.rooms = {
-        deleteMany: {},
-        create: rooms.map((room: any) => {
-          let bedType = "SINGLE";
-          const bt = String(room.bedType || "").toUpperCase();
-          if (bt.includes("DOUBLE")) bedType = "DOUBLE";
-          else if (bt.includes("QUEEN")) bedType = "QUEEN";
-          else if (bt.includes("BUNK")) bedType = "BUNK";
-
-          const rawAmenities: any[] = Array.isArray(room.amenities) ? room.amenities : Array.isArray(room.attributes) ? room.attributes : [];
-          const validAttributeIds = rawAmenities
-            .map(item => {
-              if (typeof item === 'string') {
-                if (!item.includes('|') && item.length === 24) return item;
-                return null;
-              }
-              if (typeof item === 'object' && item !== null) {
-                const targetId = item.attributeId || item.id;
-                if (typeof targetId === 'string' && targetId.length === 24) return targetId;
-              }
-              return null;
-            })
-            .filter((id): id is string => typeof id === 'string' && id.length === 24);
-
-          const customAmenityNames = rawAmenities
-            .filter(id => typeof id === 'string' && id.includes('|'))
-            .map(id => id.split('|')[0]);
-
-          return {
-            name: room.name || "Room",
-            description: room.description || "",
-            price: Number(room.price) || 0,
-            capacity: Number(room.capacity) || 1,
-            availableSlots: Number(room.availableSlots) || 1,
-            bathroomArrangement: room.bathroomArrangement || "PRIVATE_CR",
-            bedType: bedType as any,
-            bedCount: Number(room.bedCount) || 1,
-            size: Number(room.size) || 0,
-            reservationFee: Number(room.reservationFee) || 0,
-            status: Number(room.availableSlots) > 0 ? "AVAILABLE" : "FULL",
-            amenityNames: customAmenityNames,
-            images: {
-              create: (room.images || []).map((url: string, idx: number) => ({ url, order: idx }))
-            },
-            roomTypeDefinitionId: room.roomType,
-            roomLinks: validAttributeIds.length > 0 ? {
-              create: validAttributeIds.map(id => ({ attributeId: id }))
-            } : undefined,
-          };
-        })
-      };
-    }
-
     const listing = await db.listing.update({
       where: { id: propertyId },
       data: updateData as any,
     });
+
+    // Safe non-destructive room synchronization: update existing rooms in place so active reservations
+    // and inquiries NEVER lose their roomId references!
+    if (Array.isArray(rooms)) {
+      const existingRoomMap = new Map(existing.rooms.map((r: any) => [r.id, r]));
+      const retainedRoomIds = new Set<string>();
+
+      for (const room of rooms) {
+        let bedType = "SINGLE";
+        const bt = String(room.bedType || "").toUpperCase();
+        if (bt.includes("DOUBLE")) bedType = "DOUBLE";
+        else if (bt.includes("QUEEN")) bedType = "QUEEN";
+        else if (bt.includes("BUNK")) bedType = "BUNK";
+
+        const rawAmenities: any[] = Array.isArray(room.amenities)
+          ? room.amenities
+          : Array.isArray(room.attributes)
+          ? room.attributes
+          : [];
+        const validAttributeIds = Array.from(
+          new Set(
+            rawAmenities
+              .map((item) => {
+                if (typeof item === "string") {
+                  if (!item.includes("|") && item.length === 24) return item;
+                  return null;
+                }
+                if (typeof item === "object" && item !== null) {
+                  const targetId = item.attributeId || item.id;
+                  if (typeof targetId === "string" && targetId.length === 24) return targetId;
+                }
+                return null;
+              })
+              .filter((id): id is string => typeof id === "string" && id.length === 24)
+          )
+        );
+
+        const customAmenityNames = rawAmenities
+          .filter((id) => typeof id === "string" && id.includes("|"))
+          .map((id) => id.split("|")[0]);
+
+        const incomingId = typeof room.id === "string" ? room.id : undefined;
+        const normalizedSlots = Math.max(0, Number(room.availableSlots ?? 1));
+        const normalizedCapacity = Math.max(1, Number(room.capacity ?? 1));
+        const clampedSlots = Math.min(normalizedCapacity, normalizedSlots);
+
+        const commonRoomFields = {
+          name: room.name || "Room",
+          description: room.description || "",
+          price: Number(room.price) || 0,
+          capacity: normalizedCapacity,
+          availableSlots: clampedSlots,
+          bathroomArrangement: room.bathroomArrangement || "PRIVATE_CR",
+          bedType: bedType as any,
+          bedCount: Number(room.bedCount) || 1,
+          size: Number(room.size) || 0,
+          reservationFee: Number(room.reservationFee) || 0,
+          status: (clampedSlots > 0 ? "AVAILABLE" : "FULL") as any,
+          amenityNames: customAmenityNames,
+          ...(room.roomType && /^[0-9a-fA-F]{24}$/.test(String(room.roomType))
+            ? { roomTypeDefinitionId: String(room.roomType) }
+            : {}),
+        };
+
+        const imageUrls: string[] = Array.isArray(room.images)
+          ? room.images.map((img: any) => (typeof img === "string" ? img : img?.url)).filter(Boolean)
+          : [];
+
+        if (incomingId && existingRoomMap.has(incomingId)) {
+          retainedRoomIds.add(incomingId);
+          await db.room.update({
+            where: { id: incomingId },
+            data: {
+              ...commonRoomFields,
+              images: {
+                deleteMany: {},
+                create: imageUrls.map((url, idx) => ({ url, order: idx })),
+              },
+              roomLinks: {
+                deleteMany: {},
+                ...(validAttributeIds.length > 0
+                  ? { create: validAttributeIds.map((attrId) => ({ attributeId: attrId })) }
+                  : {}),
+              },
+            },
+          });
+        } else {
+          const createdRoom = await db.room.create({
+            data: {
+              ...commonRoomFields,
+              listingId: propertyId,
+              images: {
+                create: imageUrls.map((url, idx) => ({ url, order: idx })),
+              },
+              ...(validAttributeIds.length > 0
+                ? { roomLinks: { create: validAttributeIds.map((attrId) => ({ attributeId: attrId })) } }
+                : {}),
+            },
+          });
+          retainedRoomIds.add(createdRoom.id);
+        }
+      }
+
+      // Only remove/archive rooms dropped from the editor — never hard-delete rooms with active bookings/inquiries
+      const removedRoomIds = existing.rooms
+        .map((r: any) => r.id)
+        .filter((id: string) => !retainedRoomIds.has(id));
+
+      for (const removedId of removedRoomIds) {
+        const hasRefs = await db.reservation.findFirst({
+          where: { roomId: removedId },
+          select: { id: true },
+        });
+        if (hasRefs) {
+          await db.room.update({
+            where: { id: removedId },
+            data: { isArchived: true, status: "MAINTENANCE", availableSlots: 0 },
+          });
+        } else {
+          await db.room.delete({ where: { id: removedId } });
+        }
+      }
+    }
 
     if (depositAmount !== undefined || moveOutNoticeDays !== undefined || customContractClauses !== undefined) {
       const leaseContract = await db.leaseContract.findFirst({
@@ -789,13 +858,42 @@ export const updateListingStatus = async (propertyId: string, isArchived: boolea
   const landlord = await requireLandlord();
 
   try {
-    const listing = await db.listing.update({
+    // Strictly enforce landlord ownership before mutating listing status
+    const existing = await db.listing.findFirst({
       where: {
         id: propertyId,
+        userId: landlord.id,
       },
-      data: { 
+      select: {
+        id: true,
+        status: true,
+        approvedAt: true,
+      },
+    });
+
+    if (!existing) {
+      return {
+        success: false,
+        error: "Property not found or unauthorized",
+      };
+    }
+
+    // Prevent landlords from bypassing admin moderation by toggling archive on a PENDING/REJECTED listing
+    const nextStatus = isArchived
+      ? "UNPUBLISHED"
+      : existing.approvedAt
+      ? "ACTIVE"
+      : existing.status === "REJECTED"
+      ? "REJECTED"
+      : "PENDING";
+
+    const listing = await db.listing.update({
+      where: {
+        id: existing.id,
+      },
+      data: {
         isArchived,
-        status: isArchived ? 'UNPUBLISHED' : 'ACTIVE' 
+        status: nextStatus,
       },
     });
 

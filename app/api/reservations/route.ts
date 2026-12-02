@@ -4,8 +4,19 @@ import { getCurrentUser } from "@/services/user";
 import { createNotification, broadcastStatusChange } from "@/services/notification";
 import { encryptEntityId } from "@/lib/encryption";
 import { hasPermission } from "@/lib/rbac";
+import {
+  acquireSingleFlightLock,
+  releaseSingleFlightLock,
+  claimIdempotencyKey,
+  completeIdempotencyKey,
+  releaseIdempotencyKey,
+  getIdempotencyKeyFromRequest,
+} from "@/lib/payments/idempotency";
 
 export async function POST(request: Request) {
+  let idemStorageKey: string | null = null;
+  let roomLockKey: string | null = null;
+
   try {
     const user = await getCurrentUser();
 
@@ -18,6 +29,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Forbidden: Missing permission CREATE_INQUIRY" }, { status: 403 });
     }
 
+    const reqIdemKey = getIdempotencyKeyFromRequest(request);
+    if (reqIdemKey) {
+      const claim = await claimIdempotencyKey(`res_req:${user.id}`, reqIdemKey);
+      if (claim.status === "REPLAY") {
+        return NextResponse.json(claim.body, { status: claim.httpStatus });
+      }
+      if (claim.status === "IN_PROGRESS") {
+        return NextResponse.json(
+          { error: "Your reservation request is already being processed." },
+          { status: 409 }
+        );
+      }
+      idemStorageKey = claim.storageKey;
+    }
+
     const data = await request.json();
 
     const {
@@ -27,24 +53,77 @@ export async function POST(request: Request) {
       stayDuration,
       occupantsCount,
       role,
-      hasPets,
-      smokes,
       contactMethod,
       message,
     } = data;
 
-    // Validate required fields
     if (!listingId || !roomId || !moveInDate || !stayDuration || !role || !contactMethod) {
+      if (idemStorageKey) await releaseIdempotencyKey(idemStorageKey);
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
 
+    const duration = Number(stayDuration);
+    const parsedOccupants = Number(occupantsCount ?? 1);
     const startDate = new Date(moveInDate);
+    if (
+      !Number.isInteger(duration) ||
+      duration < 1 ||
+      duration > 24 ||
+      !Number.isInteger(parsedOccupants) ||
+      parsedOccupants < 1 ||
+      isNaN(startDate.getTime())
+    ) {
+      if (idemStorageKey) await releaseIdempotencyKey(idemStorageKey);
+      return NextResponse.json({ error: "Invalid stay duration, move-in date, or occupants count" }, { status: 400 });
+    }
+
+    roomLockKey = `lock:inquiry:${user.id}:${roomId}`;
+    const lockAcquired = await acquireSingleFlightLock(roomLockKey, 20);
+    if (!lockAcquired) {
+      if (idemStorageKey) await releaseIdempotencyKey(idemStorageKey);
+      return NextResponse.json({ error: "A request for this room is already in progress." }, { status: 409 });
+    }
+
+    // Verify room belongs to active listing & has enough slots
+    const room = await db.room.findFirst({
+      where: {
+        id: roomId,
+        listingId,
+        isArchived: false,
+        listing: { status: "ACTIVE", isArchived: false },
+      },
+      select: { id: true, availableSlots: true, reservationFee: true },
+    });
+
+    if (!room) {
+      if (idemStorageKey) await releaseIdempotencyKey(idemStorageKey);
+      return NextResponse.json({ error: "Room not found in this active listing" }, { status: 404 });
+    }
+
+    if (room.availableSlots < parsedOccupants) {
+      if (idemStorageKey) await releaseIdempotencyKey(idemStorageKey);
+      return NextResponse.json({ error: "Not enough available slots in this room" }, { status: 400 });
+    }
+
+    const existingPending = await db.inquiry.findFirst({
+      where: { userId: user.id, roomId, status: "PENDING", isArchived: false },
+      select: { id: true },
+    });
+    if (existingPending) {
+      if (idemStorageKey) await releaseIdempotencyKey(idemStorageKey);
+      return NextResponse.json(
+        { error: "You already have a pending reservation request for this room." },
+        { status: 409 }
+      );
+    }
+
     const endDate = new Date(startDate);
-    const duration = parseInt(stayDuration);
     endDate.setMonth(endDate.getMonth() + duration);
 
-    // Create the reservation request (inquiry)
-    const reservationRequest = await db.inquiry.create({
+    const roleUpper = String(role).toUpperCase();
+    const safeRole = ["STUDENT", "STAFF", "FACULTY", "OTHER"].includes(roleUpper) ? roleUpper : "STUDENT";
+
+    const reservationRequest = (await db.inquiry.create({
       data: {
         listingId,
         roomId,
@@ -52,21 +131,22 @@ export async function POST(request: Request) {
         moveInDate: startDate,
         checkOutDate: endDate,
         stayDuration: duration,
-        occupantsCount,
-        role: (role.toUpperCase() as any),
+        occupantsCount: parsedOccupants,
+        reservationFee: (room.reservationFee || 0) * parsedOccupants,
+        role: safeRole as any,
         message,
         status: "PENDING" as any,
         paymentStatus: "UNPAID" as any,
       },
       include: {
-        listing: { 
-          select: { 
-            id: true, 
-            userId: true, 
-            title: true, 
+        listing: {
+          select: {
+            id: true,
+            userId: true,
+            title: true,
             imageSrc: true,
-            images: { select: { url: true } }
-          } 
+            images: { select: { url: true } },
+          },
         },
         user: {
           select: {
@@ -74,7 +154,7 @@ export async function POST(request: Request) {
             name: true,
             email: true,
             image: true,
-          }
+          },
         },
         room: {
           select: {
@@ -82,22 +162,24 @@ export async function POST(request: Request) {
             name: true,
             price: true,
             reservationFee: true,
-            images: { select: { url: true } }
-          }
-        }
-      }
-    }) as any;
+            images: { select: { url: true } },
+          },
+        },
+      },
+    })) as any;
 
-    // Notify the Landlord
+    if (idemStorageKey) {
+      await completeIdempotencyKey(idemStorageKey, 200, reservationRequest);
+    }
+
     await createNotification({
       userId: reservationRequest.listing.userId,
       type: "inquiry",
       title: "New Inquiry Received",
-      description: `${user.name || 'A student'} sent a new inquiry for ${reservationRequest.listing.title}.`,
-      link: `/landlord/inquiries?id=${encryptEntityId(reservationRequest.id)}`
+      description: `${user.name || "A student"} sent a new inquiry for ${reservationRequest.listing.title}.`,
+      link: `/landlord/inquiries?id=${encryptEntityId(reservationRequest.id)}`,
     });
 
-    // Real-time broadcast for Landlord inquiry center
     await broadcastStatusChange({
       tenantId: user.id,
       landlordId: reservationRequest.listing.userId,
@@ -109,8 +191,11 @@ export async function POST(request: Request) {
 
     return NextResponse.json(reservationRequest);
   } catch (error) {
+    if (idemStorageKey) await releaseIdempotencyKey(idemStorageKey);
     console.error("Error creating reservation request:", error);
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+  } finally {
+    if (roomLockKey) await releaseSingleFlightLock(roomLockKey);
   }
 }
 
@@ -140,7 +225,6 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: "Valid status (pending/approved/rejected) is required" }, { status: 400 });
     }
 
-    // Get the reservation request
     const reservationRequest = await db.inquiry.findUnique({
       where: { id },
       include: { listing: true },
@@ -150,29 +234,36 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: "Reservation request not found" }, { status: 404 });
     }
 
-    // Check if the current user is the landlord of the listing
     if (reservationRequest.listing.userId !== user.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    // Update the reservation request status
-    const updatedReservationRequest = await db.inquiry.update({
-      where: { id },
+    // Atomic guard to prevent duplicate notifications on double-click
+    const claimed = await db.inquiry.updateMany({
+      where: { id, status: { not: status } },
       data: { status },
-      include: {
-        listing: { select: { title: true } }
-      }
-    }) as any;
+    });
 
-    // Notify the Student
+    if (claimed.count === 0) {
+      return NextResponse.json({ error: `Inquiry is already ${status.toLowerCase()}` }, { status: 409 });
+    }
+
+    const updatedReservationRequest = (await db.inquiry.findUnique({
+      where: { id },
+      include: {
+        listing: { select: { title: true } },
+      },
+    })) as any;
+
     await createNotification({
       userId: updatedReservationRequest.userId,
       type: "inquiry",
       title: status === "APPROVED" ? "Inquiry Approved!" : "Inquiry Update",
-      description: status === "APPROVED" 
-        ? `Your inquiry for ${updatedReservationRequest.listing.title} has been approved! You can now proceed to payment.` 
-        : `Your inquiry for ${updatedReservationRequest.listing.title} has been ${status.toLowerCase()}.`,
-      link: `/inquiries`
+      description:
+        status === "APPROVED"
+          ? `Your inquiry for ${updatedReservationRequest.listing.title} has been approved! You can now proceed to payment.`
+          : `Your inquiry for ${updatedReservationRequest.listing.title} has been ${status.toLowerCase()}.`,
+      link: `/inquiries`,
     });
 
     return NextResponse.json(updatedReservationRequest);
@@ -195,7 +286,6 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "Forbidden: Missing permission MANAGE_RESERVATIONS" }, { status: 403 });
     }
 
-    // Get all reservation requests for the landlord's listings (capped at 100 to prevent unbounded memory bloat)
     const reservationRequests = await db.inquiry.findMany({
       where: {
         listing: { userId: user.id },

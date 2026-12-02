@@ -1,5 +1,3 @@
-'use server';
-
 import { headers } from "next/headers";
 import { UAParser } from "ua-parser-js";
 import { sendNewLoginEmail } from "@/services/email/notifications";

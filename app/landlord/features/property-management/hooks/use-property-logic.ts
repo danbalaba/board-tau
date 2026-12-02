@@ -158,18 +158,21 @@ export function usePropertyLogic(initialProperties: Property[], initialNextCurso
   });
 
   const deleteMutation = useMutation({
-    mutationFn: async (id: string) => {
-      const res = await fetch(`/api/landlord/properties?id=${id}`, { method: 'DELETE' });
+    mutationFn: async ({ id, action }: { id: string; action: 'archive' | 'purge' }) => {
+      const res = await fetch(`/api/landlord/properties?id=${id}&action=${action}`, { method: 'DELETE' });
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
         throw new Error(errorData.error || errorData.message || 'Failed to delete');
       }
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['properties'] });
       setDeleteModalOpen(false);
-      responsiveToast.success({ title: 'SUCCESS', description: 'Property deleted successfully.' });
+      responsiveToast.success({
+        title: 'SUCCESS',
+        description: variables.action === 'purge' ? 'Property permanently deleted.' : 'Property archived successfully.',
+      });
     },
     onError: (err: any) => responsiveToast.error({ title: 'ERROR', description: err?.message || 'Failed to delete property.' }),
   });
@@ -259,22 +262,36 @@ export function usePropertyLogic(initialProperties: Property[], initialNextCurso
     return filteredListings.slice(startIndex, startIndex + itemsPerPage);
   }, [filteredListings, currentPage, itemsPerPage]);
 
+  const archivingRef = useRef(false);
+  const deletingRef = useRef(false);
+
   const handleConfirmArchive = async () => {
-    if (!selectedProperty) return;
-    await archiveMutation.mutateAsync({ 
-      id: selectedProperty.id, 
-      isArchived: !(selectedProperty as any).isArchived 
-    });
+    if (!selectedProperty || archivingRef.current || archiveMutation.isPending) return;
+    archivingRef.current = true;
+    try {
+      await archiveMutation.mutateAsync({ 
+        id: selectedProperty.id, 
+        isArchived: !(selectedProperty as any).isArchived 
+      });
+    } finally {
+      archivingRef.current = false;
+    }
   };
 
   const handleConfirmDelete = async () => {
-    if (!selectedProperty) return;
+    if (!selectedProperty || deletingRef.current || deleteMutation.isPending) return;
+    deletingRef.current = true;
     const propertyId = selectedProperty.id;
-    await deleteMutation.mutateAsync(propertyId);
+    const action: 'archive' | 'purge' = (selectedProperty as any).isArchived ? 'purge' : 'archive';
     try {
-      await clearDraftFromStorage(`boardtau_property_editor_draft_${propertyId}`);
-    } catch (e) {
-      console.warn('Failed to clear property draft from storage on delete:', e);
+      await deleteMutation.mutateAsync({ id: propertyId, action });
+      try {
+        await clearDraftFromStorage(`boardtau_property_editor_draft_${propertyId}`);
+      } catch (e) {
+        console.warn('Failed to clear property draft from storage on delete:', e);
+      }
+    } finally {
+      deletingRef.current = false;
     }
   };
 

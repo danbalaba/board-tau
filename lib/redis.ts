@@ -13,12 +13,17 @@ try {
     redis = new Redis({
       url: process.env.UPSTASH_REDIS_REST_URL,
       token: process.env.UPSTASH_REDIS_REST_TOKEN,
+      // Use standard "default" instead of "no-store" so Upstash HTTP POST calls
+      // do not opt ISR Server Component routes (like `/` and `/listings/[listingId]`)
+      // out of Vercel Edge static/ISR caching.
+      cache: 'default',
     });
   } else {
     // Fallback/Mock client for build time or development without Redis credentials
     redis = new Redis({
       url: 'https://placeholder-redis.upstash.io',
       token: 'placeholder-token',
+      cache: 'default',
     });
   }
 } catch (e) {
@@ -26,6 +31,7 @@ try {
   redis = new Redis({
     url: 'https://placeholder-redis.upstash.io',
     token: 'placeholder-token',
+    cache: 'default',
   });
 }
 
@@ -117,15 +123,25 @@ export const cache = {
   },
 
   /**
-   * Delete multiple keys by pattern (Note: patterns are slower in REST)
+   * Delete multiple keys by pattern using cursor-based SCAN instead of blocking KEYS.
    */
   async delPattern(pattern: string): Promise<boolean> {
     try {
-      // Step 1: Find keys (Warning: Upstash REST 'keys' has limits)
-      const keys = await redis.keys(pattern);
-      if (keys.length > 0) {
-        await redis.del(...keys);
-      }
+      let cursor: string | number = 0;
+      let iterations = 0;
+      const MAX_SCAN_ITERATIONS = 50;
+
+      do {
+        const result: [string | number, string[]] = await redis.scan(cursor, { match: pattern, count: 100 });
+        const nextCursor: string | number = Array.isArray(result) ? result[0] : '0';
+        const keys: string[] = Array.isArray(result) && Array.isArray(result[1]) ? result[1] : [];
+        if (keys.length > 0) {
+          await redis.del(...keys);
+        }
+        cursor = nextCursor;
+        iterations += 1;
+      } while (String(cursor) !== '0' && iterations < MAX_SCAN_ITERATIONS);
+
       return true;
     } catch (error) {
       console.error('Cache delPattern error for pattern:', sanitizeLogParam(pattern), sanitizeErrorMessage(error));

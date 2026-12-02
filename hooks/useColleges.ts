@@ -25,23 +25,23 @@ export function useColleges(options?: { includeDisabled?: boolean }) {
     return () => window.removeEventListener('landlord_taxonomy_updated', handleUpdate);
   }, [queryClient]);
 
-  return useQuery({
+  return useQuery<College[]>({
     queryKey: ['colleges', { includeDisabled }],
     queryFn: async () => {
       if (includeDisabled) {
-        const { data } = await axios.get<College[]>(`/api/colleges?includeDisabled=true&t=${Date.now()}`);
+        const { data } = await axios.get<College[]>('/api/colleges?includeDisabled=true');
         return data || [];
       }
-      return await getCachedColleges(true);
+      return (await getCachedColleges(false)) as College[];
     },
     initialData: () => {
+      if (includeDisabled) return undefined;
       const sync = getSyncColleges();
-      return sync && sync.length > 0 ? sync : undefined;
+      return sync && sync.length > 0 ? (sync as College[]) : undefined;
     },
-    initialDataUpdatedAt: () => 0, // Force background refetch on mount
-    staleTime: 1000 * 60, // 1 min
+    staleTime: 1000 * 60 * 15, // 15 min
     gcTime: 1000 * 60 * 60, // 1 hour
-    refetchOnWindowFocus: true,
-    refetchOnMount: true,
+    refetchOnWindowFocus: false,
+    refetchOnMount: false,
   });
 }

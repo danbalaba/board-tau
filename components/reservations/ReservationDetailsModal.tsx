@@ -108,6 +108,7 @@ const ReservationDetailsModal: React.FC<ReservationDetailsModalProps> = ({
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [activeNotification, setActiveNotification] = useState(notification);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [isDownloadingContract, setIsDownloadingContract] = useState(false);
 
   React.useEffect(() => {
     if (notification && !activeNotification) {
@@ -628,8 +629,12 @@ const ReservationDetailsModal: React.FC<ReservationDetailsModalProps> = ({
                   </button>
 
                   <button
-                    className="w-full sm:w-auto px-3 sm:px-4 py-2.5 text-[11px] sm:text-xs font-black uppercase tracking-wider text-primary bg-primary/10 border border-primary/20 hover:bg-primary/20 rounded-xl transition-all flex items-center justify-center gap-1.5 sm:gap-2 truncate"
+                    type="button"
+                    disabled={isDownloadingContract}
+                    className="w-full sm:w-auto px-3 sm:px-4 py-2.5 text-[11px] sm:text-xs font-black uppercase tracking-wider text-primary bg-primary/10 border border-primary/20 hover:bg-primary/20 rounded-xl transition-all flex items-center justify-center gap-1.5 sm:gap-2 truncate disabled:opacity-60 disabled:cursor-not-allowed"
                     onClick={async () => {
+                      if (isDownloadingContract) return;
+                      setIsDownloadingContract(true);
                       const toastId = responsiveToast.loading("Preparing lease contract...");
                       try {
                         const res = await fetch(`/api/contracts/generate?listingId=${reservation.listingId}&userId=${reservation.userId}&roomId=${reservation.roomId}`);
@@ -646,11 +651,13 @@ const ReservationDetailsModal: React.FC<ReservationDetailsModalProps> = ({
                         responsiveToast.success("Lease contract downloaded!", { id: toastId });
                       } catch (e) {
                         responsiveToast.error("Could not generate lease contract.", { id: toastId });
+                      } finally {
+                        setIsDownloadingContract(false);
                       }
                     }}
                   >
                     <FileText size={14} className="shrink-0" />
-                    <span className="truncate">Lease Contract</span>
+                    <span className="truncate">{isDownloadingContract ? "Preparing..." : "Lease Contract"}</span>
                   </button>
                 </div>
               )}

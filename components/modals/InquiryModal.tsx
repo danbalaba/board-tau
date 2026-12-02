@@ -102,8 +102,8 @@ const InquiryModal: React.FC<InquiryModalProps> = ({
                         errors={logic.errors} 
                         watch={logic.watch as any} 
                         setValue={logic.setValue as any} 
-                        isProcessing={logic.isProcessing} 
-                        setIsProcessing={(val: any) => {(window as any)._setIsProcessing = val;}}
+                        isProcessing={logic.isOtpProcessing} 
+                        setIsProcessing={logic.setIsOtpProcessing}
                         userEmail={logic.userEmail} 
                         resendCooldown={logic.resendCooldown}
                         setResendCooldown={logic.setResendCooldown}
@@ -420,15 +420,17 @@ const InquiryModal: React.FC<InquiryModalProps> = ({
                   <button
                     type="button"
                     onClick={logic.handleFormSubmit}
-                    disabled={!logic.isStepCompleted(logic.currentStep) || logic.isUploading}
+                    disabled={!logic.isStepCompleted(logic.currentStep) || logic.isUploading || logic.submitted || propsLoading}
                     className={`flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-black text-sm transition-all active:scale-95 flex-1 ${
-                      logic.isStepCompleted(logic.currentStep)
+                      logic.isStepCompleted(logic.currentStep) && !logic.isUploading && !logic.submitted && !propsLoading
                         ? 'bg-primary hover:bg-primary-dark text-white shadow-lg shadow-primary/30'
                         : 'bg-gray-200 dark:bg-gray-700 text-gray-400 cursor-not-allowed'
                     }`}
                   >
-                    {logic.isUploading ? (
+                    {logic.isUploading || propsLoading ? (
                       <><Loader2 className="w-4 h-4 animate-spin mr-1" /> UPLOADING...</>
+                    ) : logic.submitted ? (
+                      <>SUBMITTED <FaCheck size={14} className="ml-1" /></>
                     ) : (
                       <>SUBMIT <FaCheck size={14} className="ml-1" /></>
                     )}

@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import { formatDate } from '@/lib/utils';
 
 export interface ExportMetadata {
@@ -13,13 +12,15 @@ export interface ExportMetadata {
  * Enhanced Excel Exporter - Supports 2-Tab Executive Workbooks
  * Tab 1: Executive Summary & Metric Glossary
  * Tab 2: Detailed Data Ledger
+ * Dynamically imports `xlsx` so SheetJS (~400 KB) is never bundled into initial page loads.
  */
-export const exportToExcel = (
+export const exportToExcel = async (
   data: any[],
   fileName: string,
   sheetName: string = 'Data Ledger',
   metadata?: ExportMetadata
-) => {
+): Promise<void> => {
+  const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
 
   // Tab 1: Executive Summary Sheet
@@ -71,7 +72,12 @@ export const exportToExcel = (
 /**
  * Enhanced CSV Exporter with Metadata Header & UTF-8 BOM encoding
  */
-export const exportToCSV = (data: any[], fileName: string, metadata?: ExportMetadata) => {
+export const exportToCSV = async (
+  data: any[],
+  fileName: string,
+  metadata?: ExportMetadata
+): Promise<void> => {
+  const XLSX = await import('xlsx');
   let csvContent = '';
 
   if (metadata) {

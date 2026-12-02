@@ -90,6 +90,8 @@ export default function ReviewModal({ reservation, isOpen, onClose }: ReviewModa
   const rToast = useResponsiveToast();
   const [step, setStep] = useState(1);
   const [isLoading, setIsLoading] = useState(false);
+  const submittingRef = React.useRef(false);
+  const idempotencyKeyRef = React.useRef<string | null>(null);
   const [showSkipConfirm, setShowSkipConfirm] = useState(false);
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
   const { edgestore } = useEdgeStore();
@@ -243,6 +245,8 @@ export default function ReviewModal({ reservation, isOpen, onClose }: ReviewModa
   };
 
   const onSubmit = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setIsLoading(true);
     const overallRating = Math.round(
       Object.values(ratings).reduce((a, b) => a + b, 0) / CATEGORIES.length
@@ -250,10 +254,19 @@ export default function ReviewModal({ reservation, isOpen, onClose }: ReviewModa
 
     try {
       const sanitizedComment = validator.escape(comment.trim());
+      if (!idempotencyKeyRef.current) {
+        idempotencyKeyRef.current =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      }
 
       const response = await fetch('/api/reviews', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKeyRef.current,
+        },
         body: JSON.stringify({
           listingId: reservation.listingId,
           reservationId: reservation.id,
@@ -266,6 +279,7 @@ export default function ReviewModal({ reservation, isOpen, onClose }: ReviewModa
       });
 
       if (response.ok) {
+        idempotencyKeyRef.current = null;
         rToast.success({ title: "Review Submitted", description: "Thank you! Your review has been submitted." });
         
         // Dispatch custom event to sync notifications in real-time
@@ -280,6 +294,7 @@ export default function ReviewModal({ reservation, isOpen, onClose }: ReviewModa
     } catch (error: any) {
       rToast.error({ title: "Error", description: error.message });
     } finally {
+      submittingRef.current = false;
       setIsLoading(false);
     }
   };
@@ -317,11 +332,22 @@ export default function ReviewModal({ reservation, isOpen, onClose }: ReviewModa
   };
 
   const onConfirmSkip = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setIsLoading(true);
     try {
+      if (!idempotencyKeyRef.current) {
+        idempotencyKeyRef.current =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `rev-skip-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      }
       const response = await fetch('/api/reviews', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKeyRef.current,
+        },
         body: JSON.stringify({
           listingId: reservation.listingId,
           reservationId: reservation.id,
@@ -338,6 +364,7 @@ export default function ReviewModal({ reservation, isOpen, onClose }: ReviewModa
       });
 
       if (response.ok) {
+        idempotencyKeyRef.current = null;
         rToast.success({ title: "Review Skipped", description: "Status updated successfully." });
         
         // Dispatch custom event to sync notifications in real-time
@@ -351,6 +378,7 @@ export default function ReviewModal({ reservation, isOpen, onClose }: ReviewModa
     } catch (error: any) {
       rToast.error({ title: "Error", description: error.message });
     } finally {
+      submittingRef.current = false;
       setIsLoading(false);
     }
   };

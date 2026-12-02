@@ -5,6 +5,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { kycLimiter } from '@/lib/rate-limit';
 import { cache } from '@/lib/redis';
+import { acquireSingleFlightLock, releaseSingleFlightLock } from '@/lib/payments/idempotency';
 
 /**
  * Serverless KYC Verification Endpoint (AWS Rekognition Multi-Model AI)
@@ -115,14 +116,9 @@ export async function POST(req: Request) {
     const ALLOWED_IMAGE_HOSTS = [
       'files.edgestore.dev',
       'edgestore.dev',
-      's3.ap-southeast-1.amazonaws.com',
-      's3.amazonaws.com',
-      'res.cloudinary.com',
-      'images.unsplash.com',
-      'example.com',
     ];
 
-    // Fetch images asynchronously from EdgeStore / S3 URLs or parse base64 data URLs
+    // Fetch images asynchronously from EdgeStore URLs or parse base64 data URLs
     const fetchImageBuffer = async (input: string): Promise<Uint8Array> => {
       if (typeof input !== 'string') {
         throw new Error('Invalid image input parameter');
@@ -137,15 +133,18 @@ export async function POST(req: Request) {
       // Inline URL Parsing & Host Validation for CodeQL SSRF Dataflow Analysis
       const targetUrl = new URL(input);
 
-      if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
-        throw new Error('Only HTTP and HTTPS protocols are permitted');
+      if (targetUrl.protocol !== 'https:') {
+        throw new Error('Only HTTPS image URLs are permitted');
       }
 
       const hostname = targetUrl.hostname.toLowerCase();
 
       const matchedHost = ALLOWED_IMAGE_HOSTS.find((h) => h === hostname);
+      const isAllowedEdgeStoreSubdomain =
+        /^[a-zA-Z0-9-]+\.esfiles\.dev$/.test(hostname) ||
+        /^[a-zA-Z0-9-]+\.edgestore\.dev$/.test(hostname);
 
-      if (!matchedHost) {
+      if (!matchedHost && !isAllowedEdgeStoreSubdomain) {
         throw new Error('Image URL host is not allowed');
       }
 
@@ -168,9 +167,9 @@ export async function POST(req: Request) {
         throw new Error('Access to local or private network addresses is restricted');
       }
 
-      // Reconstruct URL using matchedHost string literal to satisfy CodeQL SSRF taint analysis
-      const safeUrl = `https://${matchedHost}${targetUrl.pathname}${targetUrl.search}`;
-      const res = await fetch(safeUrl);
+      const safeHost = matchedHost || hostname;
+      const safeUrl = `https://${safeHost}${targetUrl.pathname}${targetUrl.search}`;
+      const res = await fetch(safeUrl, { redirect: 'error' });
       if (!res.ok) throw new Error('Failed to download image from provided URL');
       const arrayBuffer = await res.arrayBuffer();
       return new Uint8Array(arrayBuffer);
@@ -185,6 +184,7 @@ export async function POST(req: Request) {
     const selfieHash = crypto.createHash('sha256').update(selfieBuffer).digest('hex');
     const idHash = crypto.createHash('sha256').update(idBuffer).digest('hex');
     const cacheKey = `kyc:result:${selfieHash}:${idHash}`;
+    const inflightKey = `kyc:inflight:${userId}:${selfieHash}:${idHash}`;
 
     try {
       const cachedResult = await cache.get(cacheKey);
@@ -198,6 +198,20 @@ export async function POST(req: Request) {
     } catch (cacheErr) {
       console.warn('[KYC Cache Lookup Warning]:', cacheErr instanceof Error ? cacheErr.message.replace(/[\r\n]/g, ' ') : String(cacheErr));
     }
+
+    const acquired = await acquireSingleFlightLock(inflightKey, 20);
+    if (!acquired) {
+      return NextResponse.json(
+        {
+          success: false,
+          status: 'IN_PROGRESS',
+          error: 'Identity verification is already in progress. Please wait a few seconds.',
+        },
+        { status: 409 }
+      );
+    }
+
+    try {
 
     // 1. Run DetectText (OCR AI) FIRST to verify whether idCardUrl is actually an ID card document!
     const textCmd = new DetectTextCommand({
@@ -377,7 +391,7 @@ export async function POST(req: Request) {
         verifiedBy: 'Biometric AI Engine',
         similarity: 0,
         status: 'NEEDS_MANUAL_REVIEW',
-        error: `Authentication Error: ${awsAuthError}`,
+        error: 'Identity verification service is temporarily unavailable.',
         reason: 'Identity verification service check failed. Please try again later.',
       }, { status: 400 });
     }
@@ -432,12 +446,15 @@ export async function POST(req: Request) {
     } else {
       return handleFailureResponse(responsePayload);
     }
+    } finally {
+      await releaseSingleFlightLock(inflightKey);
+    }
   } catch (error: any) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     const sanitizedLogMessage = errorMessage.replace(/[\r\n]/g, ' ');
     console.error('[Server KYC Error]:', sanitizedLogMessage);
     return NextResponse.json(
-      { error: 'Server verification failed', details: sanitizedLogMessage },
+      { error: 'Server verification failed. Please try again.' },
       { status: 500 }
     );
   }

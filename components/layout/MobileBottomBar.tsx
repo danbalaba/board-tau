@@ -54,7 +54,7 @@ const MobileBottomBar: React.FC<MobileBottomBarProps> = ({ user }) => {
         isHidden ? "translate-y-28 opacity-0" : "translate-y-0 opacity-100"
       }`}
     >
-      <div className="max-w-md mx-auto pointer-events-auto bg-white/60 dark:bg-slate-900/65 backdrop-blur-3xl border border-white/50 dark:border-white/20 ring-1 ring-white/30 dark:ring-white/10 shadow-[0_16px_45px_rgba(0,0,0,0.18)] dark:shadow-[0_20px_55px_rgba(0,0,0,0.65)] rounded-[32px] px-2 py-2 sm:px-3.5 sm:py-2.5 flex items-center justify-around font-sans overflow-hidden">
+      <div className="max-w-md mx-auto pointer-events-auto bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border border-white/50 dark:border-white/20 ring-1 ring-white/30 dark:ring-white/10 shadow-[0_16px_45px_rgba(0,0,0,0.18)] dark:shadow-[0_20px_55px_rgba(0,0,0,0.65)] rounded-[32px] px-2 py-2 sm:px-3.5 sm:py-2.5 flex items-center justify-around font-sans overflow-hidden">
         {/* Not logged in */}
         {!user ? (
           <div className="flex items-center justify-between w-full px-2 py-1 gap-2 sm:gap-3">
@@ -62,7 +62,7 @@ const MobileBottomBar: React.FC<MobileBottomBarProps> = ({ user }) => {
               <Modal.Trigger name="Login">
                 <button
                   type="button"
-                  className="flex-1 flex items-center justify-center gap-2 bg-[#2f7d6d] hover:bg-[#256659] text-white px-4 py-2.5 sm:px-5 sm:py-3 rounded-full font-extrabold text-xs sm:text-sm shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 transition-all uppercase tracking-wider backdrop-blur-xl"
+                  className="flex-1 flex items-center justify-center gap-2 bg-[#2f7d6d] hover:bg-[#256659] text-white px-4 py-2.5 sm:px-5 sm:py-3 rounded-full font-extrabold text-xs sm:text-sm shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 transition-all uppercase tracking-wider"
                 >
                   <LogIn className="w-4 h-4" />
                   <span>Login</span>
@@ -72,7 +72,7 @@ const MobileBottomBar: React.FC<MobileBottomBarProps> = ({ user }) => {
               <Modal.Trigger name="Sign up">
                 <button
                   type="button"
-                  className="flex-1 flex items-center justify-center gap-2 bg-white/40 dark:bg-white/10 hover:bg-white/60 dark:hover:bg-white/20 border border-white/40 dark:border-white/20 text-slate-900 dark:text-white px-4 py-2.5 sm:px-5 sm:py-3 rounded-full font-extrabold text-xs sm:text-sm backdrop-blur-xl transition-all uppercase tracking-wider shadow-sm"
+                  className="flex-1 flex items-center justify-center gap-2 bg-white/75 dark:bg-white/15 hover:bg-white/90 dark:hover:bg-white/25 border border-white/40 dark:border-white/20 text-slate-900 dark:text-white px-4 py-2.5 sm:px-5 sm:py-3 rounded-full font-extrabold text-xs sm:text-sm transition-all uppercase tracking-wider shadow-sm"
                 >
                   <UserPlus className="w-4 h-4" />
                   <span>Signup</span>
@@ -96,7 +96,7 @@ const MobileBottomBar: React.FC<MobileBottomBarProps> = ({ user }) => {
               onClick={() => redirect("/")}
               className={`flex items-center gap-1.5 sm:gap-2 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-full transition-all duration-300 ${
                 isHomeActive
-                  ? "bg-[#2f7d6d] text-white shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 font-extrabold backdrop-blur-xl"
+                  ? "bg-[#2f7d6d] text-white shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 font-extrabold"
                   : "text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-white/20 dark:hover:bg-white/10"
               }`}
             >
@@ -112,7 +112,7 @@ const MobileBottomBar: React.FC<MobileBottomBarProps> = ({ user }) => {
               onClick={() => redirect("/favorites")}
               className={`flex items-center gap-1.5 sm:gap-2 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-full transition-all duration-300 ${
                 isFavoritesActive
-                  ? "bg-[#2f7d6d] text-white shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 font-extrabold backdrop-blur-xl"
+                  ? "bg-[#2f7d6d] text-white shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 font-extrabold"
                   : "text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-white/20 dark:hover:bg-white/10"
               }`}
             >
@@ -128,7 +128,7 @@ const MobileBottomBar: React.FC<MobileBottomBarProps> = ({ user }) => {
               onClick={() => redirect("/inquiries")}
               className={`flex items-center gap-1.5 sm:gap-2 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-full transition-all duration-300 ${
                 isInquiriesActive
-                  ? "bg-[#2f7d6d] text-white shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 font-extrabold backdrop-blur-xl"
+                  ? "bg-[#2f7d6d] text-white shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 font-extrabold"
                   : "text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-white/20 dark:hover:bg-white/10"
               }`}
             >
@@ -149,7 +149,7 @@ const MobileBottomBar: React.FC<MobileBottomBarProps> = ({ user }) => {
               onClick={() => redirect("/reservations")}
               className={`flex items-center gap-1.5 sm:gap-2 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-full transition-all duration-300 ${
                 isReservationsActive
-                  ? "bg-[#2f7d6d] text-white shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 font-extrabold backdrop-blur-xl"
+                  ? "bg-[#2f7d6d] text-white shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 font-extrabold"
                   : "text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-white/20 dark:hover:bg-white/10"
               }`}
             >
@@ -170,7 +170,7 @@ const MobileBottomBar: React.FC<MobileBottomBarProps> = ({ user }) => {
               onClick={() => redirect("/notifications")}
               className={`flex items-center gap-1.5 sm:gap-2 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-full transition-all duration-300 ${
                 isNotificationsActive
-                  ? "bg-[#2f7d6d] text-white shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 font-extrabold backdrop-blur-xl"
+                  ? "bg-[#2f7d6d] text-white shadow-lg shadow-[#2f7d6d]/40 border border-emerald-400/30 font-extrabold"
                   : "text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-white/20 dark:hover:bg-white/10"
               }`}
             >

@@ -1,10 +1,12 @@
 import React from 'react';
-import * as LucideIcons from 'lucide-react';
 import {
   Sparkles,
+  Sparkle,
   ShieldCheck,
+  ShieldAlert,
   Camera,
   Lock,
+  Key,
   Zap,
   AlertTriangle,
   HeartPulse,
@@ -30,17 +32,27 @@ import {
   Refrigerator,
   Microwave,
   Car,
+  Bus,
   Dumbbell,
   BookOpen,
+  Book,
   Bed,
+  BedDouble,
+  BedSingle,
+  Bath,
   Trees,
   Blinds,
   Tv,
   Building2,
   Ban,
   CheckCircle2,
+  Check,
+  X,
+  Info,
+  HelpCircle,
   FileText,
   MapPin,
+  Compass,
   DoorOpen,
   Star,
   BadgeCheck,
@@ -48,6 +60,8 @@ import {
   Bike,
   CircleDot,
   Sun,
+  Snowflake,
+  Thermometer,
   Sofa,
   Droplet,
   User,
@@ -55,79 +69,14 @@ import {
   UtensilsCrossed,
   ShowerHead,
   Laptop,
+  Monitor,
+  Plug,
+  Router,
   Archive,
   Square,
   CreditCard,
-  KeyRound,
-  Fingerprint,
-  AlertCircle,
-  Cross,
-  DoorClosed,
-  Home,
-  Hotel,
-  Sprout,
-  Building
-} from 'lucide-react';
-
-// Static Icon Map prevents Turbopack from tree-shaking icons away when dynamically requested
-const STATIC_ICON_MAP: Record<string, React.ComponentType<any>> = {
-  Sparkles,
-  ShieldCheck,
-  Camera,
-  Lock,
-  Zap,
-  AlertTriangle,
-  HeartPulse,
-  Waves,
-  Flame,
-  Bell,
-  Shield,
-  UserCheck,
-  Clock,
-  Users,
-  UserX,
-  PawPrint,
-  CigaretteOff,
-  WineOff,
-  Store,
-  ShoppingBag,
-  Wifi,
-  Wind,
-  Fan,
-  Droplets,
-  WashingMachine,
-  Utensils,
-  Refrigerator,
-  Microwave,
-  Car,
-  Dumbbell,
-  BookOpen,
-  Bed,
-  Trees,
-  Blinds,
-  Tv,
-  Building2,
-  Ban,
-  CheckCircle2,
-  FileText,
-  MapPin,
-  DoorOpen,
-  Star,
-  BadgeCheck,
-  Warehouse,
-  Bike,
-  CircleDot,
-  Sun,
-  Sofa,
-  Droplet,
-  User,
-  Wrench,
-  UtensilsCrossed,
-  ShowerHead,
-  Laptop,
-  Archive,
-  Square,
-  CreditCard,
+  Wallet,
+  Coins,
   KeyRound,
   Fingerprint,
   AlertCircle,
@@ -137,7 +86,129 @@ const STATIC_ICON_MAP: Record<string, React.ComponentType<any>> = {
   Hotel,
   Sprout,
   Building,
+  Layers,
+  LayoutGrid,
+  Tag,
+  GraduationCap,
+  Coffee,
+  Lamp,
+  Shirt,
+  Package,
+  Phone,
+  Mail,
+  MessageSquare,
+  Calendar,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+
+// Static Icon Map enables full tree-shaking (avoiding `import * as LucideIcons` which bundles 1,500+ icons)
+const STATIC_ICON_MAP: Record<string, React.ComponentType<any>> = {
+  Sparkles,
+  Sparkle,
+  ShieldCheck,
+  ShieldAlert,
+  Camera,
+  Lock,
+  Key,
+  Zap,
+  AlertTriangle,
+  HeartPulse,
+  Waves,
+  Flame,
+  Bell,
+  Shield,
+  UserCheck,
+  Clock,
+  Users,
+  UserX,
+  PawPrint,
+  CigaretteOff,
+  WineOff,
+  Store,
+  ShoppingBag,
+  Wifi,
+  Wind,
+  Fan,
+  Droplets,
+  WashingMachine,
+  Utensils,
+  Refrigerator,
+  Microwave,
+  Car,
+  Bus,
+  Dumbbell,
+  BookOpen,
+  Book,
+  Bed,
+  BedDouble,
+  BedSingle,
+  Bath,
+  Trees,
+  Blinds,
+  Tv,
+  Building2,
+  Ban,
+  CheckCircle2,
+  Check,
+  X,
+  Info,
+  HelpCircle,
+  FileText,
+  MapPin,
+  Compass,
+  DoorOpen,
+  Star,
+  BadgeCheck,
+  Warehouse,
+  Bike,
+  CircleDot,
+  Sun,
+  Snowflake,
+  Thermometer,
+  Sofa,
+  Droplet,
+  User,
+  Wrench,
+  UtensilsCrossed,
+  ShowerHead,
+  Laptop,
+  Monitor,
+  Plug,
+  Router,
+  Archive,
+  Square,
+  CreditCard,
+  Wallet,
+  Coins,
+  KeyRound,
+  Fingerprint,
+  AlertCircle,
+  Cross,
+  DoorClosed,
+  Home,
+  Hotel,
+  Sprout,
+  Building,
+  Layers,
+  LayoutGrid,
+  Tag,
+  GraduationCap,
+  Coffee,
+  Lamp,
+  Shirt,
+  Package,
+  Phone,
+  Mail,
+  MessageSquare,
+  Calendar,
+  Volume2,
+  VolumeX,
 };
+
+const LOWERCASE_ICON_MAP: Record<string, React.ComponentType<any>> = Object.fromEntries(
+  Object.entries(STATIC_ICON_MAP).map(([key, icon]) => [key.toLowerCase(), icon])
+);
 
 // Common keyword fallback map for attributes, features, rules, and amenities
 const FEATURE_ICON_KEYWORD_MAP: [RegExp, string][] = [
@@ -193,7 +264,7 @@ const FEATURE_ICON_KEYWORD_MAP: [RegExp, string][] = [
  */
 export function getDynamicIcon(iconName?: string | null, fallbackIcon: any = Sparkles): React.ComponentType<any> {
   const fallback = typeof fallbackIcon === 'string'
-    ? (STATIC_ICON_MAP[fallbackIcon] || (LucideIcons as Record<string, any>)[fallbackIcon] || Sparkles)
+    ? (STATIC_ICON_MAP[fallbackIcon] || LOWERCASE_ICON_MAP[fallbackIcon.toLowerCase()] || Sparkles)
     : fallbackIcon || Sparkles;
 
   if (!iconName) {
@@ -214,21 +285,21 @@ export function getDynamicIcon(iconName?: string | null, fallbackIcon: any = Spa
   const getSpecificIcon = (key?: string | null) => {
     if (!key || key === 'Sparkles' || key === 'Sparkle') return null;
 
-    // Check Static Map first (prevents Turbopack tree-shaking missing module factory errors)
     if (STATIC_ICON_MAP[key]) return STATIC_ICON_MAP[key];
-    
-    // Direct lookup fallback
-    const direct = (LucideIcons as Record<string, any>)[key];
-    if (direct && typeof direct !== 'string' && direct !== Sparkles) return direct;
+
+    const lower = key.toLowerCase();
+    if (LOWERCASE_ICON_MAP[lower] && LOWERCASE_ICON_MAP[lower] !== Sparkles) {
+      return LOWERCASE_ICON_MAP[lower];
+    }
 
     // PascalCase lookup
     const pascal = key
       .replace(/(?:^|[\s-_])([a-z0-9])/gi, (_, char) => char.toUpperCase())
       .replace(/[\s-_]/g, '');
     if (STATIC_ICON_MAP[pascal]) return STATIC_ICON_MAP[pascal];
-
-    const pascalComp = (LucideIcons as Record<string, any>)[pascal];
-    if (pascalComp && typeof pascalComp !== 'string' && pascalComp !== Sparkles) return pascalComp;
+    if (LOWERCASE_ICON_MAP[pascal.toLowerCase()] && LOWERCASE_ICON_MAP[pascal.toLowerCase()] !== Sparkles) {
+      return LOWERCASE_ICON_MAP[pascal.toLowerCase()];
+    }
 
     return null;
   };
@@ -239,10 +310,6 @@ export function getDynamicIcon(iconName?: string | null, fallbackIcon: any = Spa
     for (const [pattern, lucideKey] of FEATURE_ICON_KEYWORD_MAP) {
       if (pattern.test(text)) {
         if (STATIC_ICON_MAP[lucideKey]) return STATIC_ICON_MAP[lucideKey];
-        const MatchedComp = (LucideIcons as Record<string, any>)[lucideKey];
-        if (MatchedComp && typeof MatchedComp !== 'string') {
-          return MatchedComp;
-        }
       }
     }
     return null;

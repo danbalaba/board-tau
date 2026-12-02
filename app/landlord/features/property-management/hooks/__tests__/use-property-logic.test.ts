@@ -57,11 +57,9 @@ describe('usePropertyLogic', () => {
     mockMutateAsyncDelete = jest.fn().mockResolvedValue({});
 
     (useMutation as jest.Mock).mockImplementation(({ mutationFn }: any) => {
-      // Very naive mock to return the right function based on the hook usage order,
-      // but a better way is to just return a generic mutateAsync since we mock the implementation.
       return {
         mutateAsync: (args: any) => {
-          if (typeof args === 'string') return mockMutateAsyncDelete(args);
+          if (typeof args === 'string' || (args && 'action' in args)) return mockMutateAsyncDelete(args);
           return mockMutateAsyncArchive(args);
         },
         isPending: false,
@@ -159,7 +157,7 @@ describe('usePropertyLogic', () => {
       await result.current.handleConfirmDelete();
     });
 
-    expect(mockMutateAsyncDelete).toHaveBeenCalledWith('1');
+    expect(mockMutateAsyncDelete).toHaveBeenCalledWith({ id: '1', action: 'archive' });
   });
 
   it('handles archive mutation', async () => {

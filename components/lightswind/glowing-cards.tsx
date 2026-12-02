@@ -93,7 +93,7 @@ export const GlowingCards: React.FC<GlowingCardsProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
-  const [mousePosition, setMousePosition] = useState({ x: 0, y: 0 });
+  const showOverlayRef = useRef(false);
   const [showOverlay, setShowOverlay] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
 
@@ -107,47 +107,62 @@ export const GlowingCards: React.FC<GlowingCardsProps> = ({
 
     if (!container || !overlay || !enableGlow) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
-      const rect = container.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
+    let rafId: number | null = null;
+    let pendingX = 0;
+    let pendingY = 0;
 
-      setMousePosition({ x, y });
-      setShowOverlay(true);
-
-      // Using string concatenation for style properties
-      overlay.style.setProperty('--x', x + 'px');
-      overlay.style.setProperty('--y', y + 'px');
+    const flushGlowPosition = () => {
+      rafId = null;
+      overlay.style.setProperty('--x', pendingX + 'px');
+      overlay.style.setProperty('--y', pendingY + 'px');
       overlay.style.setProperty('--opacity', glowOpacity.toString());
+    };
+
+    const schedulePointerUpdate = (clientX: number, clientY: number) => {
+      const rect = container.getBoundingClientRect();
+      pendingX = clientX - rect.left;
+      pendingY = clientY - rect.top;
+
+      if (!showOverlayRef.current) {
+        showOverlayRef.current = true;
+        setShowOverlay(true);
+      }
+
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushGlowPosition);
+      }
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      schedulePointerUpdate(e.clientX, e.clientY);
     };
 
     const handleTouchMove = (e: TouchEvent) => {
-      const rect = container.getBoundingClientRect();
       const touch = e.touches[0];
       if (!touch) return;
-      const x = touch.clientX - rect.left;
-      const y = touch.clientY - rect.top;
-
-      setMousePosition({ x, y });
-      setShowOverlay(true);
-
-      overlay.style.setProperty('--x', x + 'px');
-      overlay.style.setProperty('--y', y + 'px');
-      overlay.style.setProperty('--opacity', glowOpacity.toString());
+      schedulePointerUpdate(touch.clientX, touch.clientY);
     };
 
     const handleMouseLeave = () => {
-      setShowOverlay(false);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (showOverlayRef.current) {
+        showOverlayRef.current = false;
+        setShowOverlay(false);
+      }
       overlay.style.setProperty('--opacity', '0');
     };
 
-    container.addEventListener('mousemove', handleMouseMove);
+    container.addEventListener('mousemove', handleMouseMove, { passive: true });
     container.addEventListener('mouseleave', handleMouseLeave);
     container.addEventListener('touchmove', handleTouchMove, { passive: true });
     container.addEventListener('touchstart', handleTouchMove, { passive: true });
     container.addEventListener('touchend', handleMouseLeave);
 
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       container.removeEventListener('mousemove', handleMouseMove);
       container.removeEventListener('mouseleave', handleMouseLeave);
       container.removeEventListener('touchmove', handleTouchMove);

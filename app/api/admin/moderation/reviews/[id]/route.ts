@@ -3,8 +3,17 @@ import { db } from '@/lib/db';
 import { ApiResponseFormatter } from '@/lib/api-response';
 import { PrismaErrorHandler } from '@/lib/prisma-error-handler';
 import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { authOptions, invalidateUserAuthCache } from '@/lib/auth';
+import { invalidateUserRbacCache } from '@/lib/rbac';
 import { logAdminAction } from '@/lib/admin';
+
+const SAFE_REVIEW_USER_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  image: true,
+  role: true,
+};
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -41,7 +50,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       const updatedReview = await db.review.update({
         where: { id },
         data: { isArchived: isArchiving },
-        include: { user: true }
+        include: { user: { select: SAFE_REVIEW_USER_SELECT } }
       });
       
       await logAdminAction({
@@ -73,16 +82,49 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
     const status = action === 'approve' ? 'approved' : 'rejected';
 
-    const updatedReview = await db.review.update({
-      where: { id },
+    // Atomic state-transition guard: prevent duplicate review moderation actions
+    const claimed = await db.review.updateMany({
+      where: {
+        id,
+        status: { not: status },
+      },
       data: {
         status,
       },
-      include: { user: true }
     });
 
-    // Handle optional 1-click ban
+    if (claimed.count === 0) {
+      return NextResponse.json(
+        ApiResponseFormatter.error('Conflict', `Review is already ${status} or does not exist.`),
+        { status: 409 }
+      );
+    }
+
+    const updatedReview = await db.review.findUnique({
+      where: { id },
+      include: { user: { select: SAFE_REVIEW_USER_SELECT } }
+    });
+
+    if (!updatedReview) {
+      return NextResponse.json(
+        ApiResponseFormatter.error('Not Found', 'Review not found'),
+        { status: 404 }
+      );
+    }
+
+    // Handle optional 1-click suspend with strict role hierarchy & permission check
     if (banUser && action === 'reject' && updatedReview.userId) {
+      const canManageUsers = await hasPermission(session.user.id, 'MANAGE_USERS');
+      const targetRole = updatedReview.user?.role;
+      const isProtectedTarget = targetRole === 'SUPER_ADMIN' || (targetRole === 'ADMIN' && role !== 'SUPER_ADMIN');
+
+      if (!canManageUsers || isProtectedTarget) {
+        return NextResponse.json(
+          ApiResponseFormatter.error('Forbidden', 'Insufficient privileges to suspend this user account.'),
+          { status: 403 }
+        );
+      }
+
       await db.user.update({
         where: { id: updatedReview.userId },
         data: { 
@@ -90,13 +132,17 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
           deletedAt: new Date()
         }
       });
+      await Promise.all([
+        invalidateUserAuthCache(updatedReview.userId),
+        invalidateUserRbacCache(updatedReview.userId),
+      ]);
       
       await logAdminAction({
         adminId: session.user.id,
         action: 'Suspend User',
         entityType: 'User',
         entityId: updatedReview.userId,
-        details: `System Admin ${session.user.name || 'Admin'} banned user ${updatedReview.user.name || 'Anonymous'} while rejecting their review. Reason: ${reason || 'No reason provided'}`,
+        details: `System Admin ${session.user.name || 'Admin'} suspended user ${updatedReview.user?.name || 'Anonymous'} while rejecting their review. Reason: ${reason || 'No reason provided'}`,
         ipAddress: req.headers.get('x-forwarded-for') || '127.0.0.1',
         userAgent: req.headers.get('user-agent')
       });

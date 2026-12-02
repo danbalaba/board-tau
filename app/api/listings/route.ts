@@ -3,12 +3,67 @@ import { getListings } from "@/services/user/listings";
 import { executeComplexSearch } from "@/services/listing/search.service";
 import { cache } from "@/lib/redis";
 
+const COMPLEX_SEARCH_KEYS = new Set([
+  "q",
+  "query",
+  "search",
+  "keyword",
+  "minPrice",
+  "maxPrice",
+  "roomType",
+  "categories",
+  "category",
+  "amenities",
+  "roomAmenities",
+  "rules",
+  "attributes",
+  "advanced",
+  "bedType",
+  "capacity",
+  "availableSlots",
+  "bathroomChoice",
+  "bathroomArrangement",
+  "kitchenChoice",
+  "genderPolicy",
+  "curfewPolicy",
+  "visitorPolicy",
+  "femaleOnly",
+  "maleOnly",
+  "petsAllowed",
+  "noCurfew",
+  "visitorsAllowed",
+  "security24h",
+  "cctv",
+  "fireSafety",
+  "floodFree",
+  "backupPower",
+  "originLat",
+  "originLng",
+  "bounds",
+  "sortBy",
+  "college",
+  "collegeCode",
+  "distance",
+  "isUnlimitedDistance",
+  "bonusAttributes",
+  "isMap",
+  "limit",
+  "page",
+]);
+
+const CACHE_HEADERS = {
+  "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300",
+};
+
 export async function GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams;
     const query: { [key: string]: string | string[] | undefined | null } = {};
 
     searchParams.forEach((value, key) => {
+      // Security: Never allow unauthenticated callers to bypass ACTIVE/unarchived filters
+      if (key === "includeAllStatuses") return;
+
       if (key.endsWith("[]")) {
         const actualKey = key.slice(0, -2);
         if (!query[actualKey]) query[actualKey] = [];
@@ -23,46 +78,44 @@ export async function GET(request: NextRequest) {
       }
     });
 
-    // Logic to determine if we should use the Complex Search Engine (Heuristic)
-    const isComplexSearch = !!(query.cctv || query.security24h || query.originLat || query.category);
+    const isComplexSearch = Object.keys(query).some((k) => COMPLEX_SEARCH_KEYS.has(k));
 
-    // Generate deterministic cache key based on the sorted query parameters
-    const cacheKeyParams = Object.keys(query).sort().reduce((acc, key) => {
-      acc[key] = query[key];
-      return acc;
-    }, {} as Record<string, any>);
-    
+    const cacheKeyParams = Object.keys(query)
+      .sort()
+      .reduce((acc, key) => {
+        acc[key] = query[key];
+        return acc;
+      }, {} as Record<string, any>);
+
     const cacheKey = cache.generateKey("api:listings", cacheKeyParams);
-    
-    // Check Redis Cache First (only accept if it contains listings)
+
     const cachedData = await cache.get(cacheKey);
-    if (cachedData && Array.isArray(cachedData.listings) && cachedData.listings.length > 0) {
-      return NextResponse.json(cachedData);
-    } else if (cachedData) {
-      await cache.del(cacheKey);
+    if (cachedData && Array.isArray(cachedData.listings)) {
+      return NextResponse.json(cachedData, { headers: CACHE_HEADERS });
     }
 
-    let result;
+    let result: any;
     if (isComplexSearch) {
       const cursorStr = query.cursor as string;
       if (cursorStr && cursorStr.startsWith("page:")) {
         query.page = cursorStr.split(":")[1];
       }
-      
+
       const searchResponse = await executeComplexSearch(query as any);
       result = {
-        listings: searchResponse.data,
-        nextCursor: searchResponse.nextCursor
+        listings: searchResponse.data || [],
+        nextCursor: searchResponse.nextCursor || null,
+        relaxed: Boolean(searchResponse.relaxed),
       };
     } else {
       result = await getListings(query);
     }
 
-    // Cache the result in Redis for 5 minutes (300 seconds)
-    // Short cache time because listing availability or prices might change
-    await cache.set(cacheKey, result, 300);
+    if (result && Array.isArray(result.listings) && result.listings.length > 0 && !result.error) {
+      await cache.set(cacheKey, result, 300);
+    }
 
-    return NextResponse.json(result);
+    return NextResponse.json(result, { headers: CACHE_HEADERS });
   } catch (error) {
     console.error("Error in listings API route:", error);
     return NextResponse.json(
@@ -70,7 +123,7 @@ export async function GET(request: NextRequest) {
         type: "error",
         message: "Error fetching listings",
         listings: [],
-        nextCursor: null
+        nextCursor: null,
       },
       { status: 500 }
     );

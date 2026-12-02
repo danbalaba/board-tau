@@ -44,7 +44,7 @@ describe("KYC Verify API Route (/api/kyc/verify)", () => {
   it("returns 400 when AWS credentials are not configured", async () => {
     const req = new Request("http://localhost/api/kyc/verify", {
       method: "POST",
-      body: JSON.stringify({ selfieUrl: "https://example.com/selfie.jpg", idCardUrl: "https://example.com/id.jpg" }),
+      body: JSON.stringify({ selfieUrl: "https://files.edgestore.dev/selfie.jpg", idCardUrl: "https://files.edgestore.dev/id.jpg" }),
     });
     const res = await POST(req);
     const data = await res.json();
@@ -77,7 +77,7 @@ describe("KYC Verify API Route (/api/kyc/verify)", () => {
 
     const req = new Request("http://localhost/api/kyc/verify", {
       method: "POST",
-      body: JSON.stringify({ selfieUrl: "https://example.com/selfie.jpg", idCardUrl: "https://example.com/id.jpg" }),
+      body: JSON.stringify({ selfieUrl: "https://files.edgestore.dev/selfie.jpg", idCardUrl: "https://files.edgestore.dev/id.jpg" }),
     });
 
     const res = await POST(req);

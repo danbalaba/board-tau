@@ -20,6 +20,23 @@ interface LandmarkMapPickerProps {
   logoUrl?: string;
 }
 
+const escapeHtml = (value: unknown): string =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const sanitizeSafeImageUrl = (url?: string): string => {
+  if (!url || typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (trimmed.startsWith("/") || trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+    return escapeHtml(trimmed);
+  }
+  return "";
+};
+
 export default function LandmarkMapPicker({
   latitude,
   longitude,
@@ -42,7 +59,7 @@ export default function LandmarkMapPicker({
 
   // Create Pin Icon for Selected Point
   const createPinIcon = (currentLogo?: string) => {
-    const activeLogo = currentLogo || logoUrl;
+    const activeLogo = sanitizeSafeImageUrl(currentLogo || logoUrl);
     if (activeLogo) {
       return L.divIcon({
         className: "selected-location-pin-logo",
@@ -102,15 +119,17 @@ export default function LandmarkMapPicker({
       const pLat = parseFloat(preset.lat);
       const pLng = parseFloat(preset.lng);
       if (!isNaN(pLat) && !isNaN(pLng)) {
-        const hasLogo = Boolean(preset.logoUrl);
+        const safePresetLogo = sanitizeSafeImageUrl(preset.logoUrl);
+        const safePresetCode = escapeHtml(preset.code);
+        const safePresetLabel = escapeHtml(preset.name || preset.code);
         const presetIcon = L.divIcon({
           className: "preset-landmark-pin group",
           html: `
             <div style="position:relative;display:flex;align-items:center;justify-content:center;cursor:pointer;">
               <div style="position:relative;z-index:10;width:36px;height:36px;border-radius:50%;background:#ffffff;box-shadow:0 6px 16px rgba(0,0,0,0.18);display:flex;align-items:center;justify-content:center;border:2.5px solid #f59e0b;overflow:hidden;transition:transform 0.2s ease;" class="hover:scale-110">
-                ${hasLogo 
-                  ? `<img src="${preset.logoUrl}" alt="${preset.code}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" />` 
-                  : `<span style="font-size:10px;font-weight:900;color:#f59e0b;font-family:sans-serif;">${preset.code}</span>`
+                ${safePresetLogo 
+                  ? `<img src="${safePresetLogo}" alt="${safePresetCode}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" />` 
+                  : `<span style="font-size:10px;font-weight:900;color:#f59e0b;font-family:sans-serif;">${safePresetCode}</span>`
                 }
               </div>
               <div style="
@@ -137,7 +156,7 @@ export default function LandmarkMapPicker({
                 border-bottom: 1px solid ${tooltipBorder};
                 z-index: 50;
               " class="preset-tooltip">
-                ${preset.name || preset.code}
+                ${safePresetLabel}
               </div>
             </div>
           `,

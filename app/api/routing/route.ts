@@ -27,7 +27,11 @@ export async function GET(request: Request) {
     const cachedData = await cache.get(cacheKey);
 
     if (cachedData) {
-      return NextResponse.json(cachedData);
+      return NextResponse.json(cachedData, {
+        headers: {
+          "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
+        },
+      });
     }
 
     // Call OSRM API for walking route
@@ -48,7 +52,11 @@ export async function GET(request: Request) {
     // Cache the result for 30 days in Redis
     await cache.set(cacheKey, data, 60 * 60 * 24 * 30);
 
-    return NextResponse.json(data);
+    return NextResponse.json(data, {
+      headers: {
+        "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
+      },
+    });
   } catch (error: any) {
     console.error('[ROUTING_ERROR]', error);
     return NextResponse.json(

@@ -355,7 +355,10 @@ describe('ReservationsClient', () => {
     }
 
     await waitFor(() => {
-      expect(global.fetch).toHaveBeenCalledWith('/api/reservations/sync-payment');
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/reservations/sync-payment',
+        expect.objectContaining({ method: 'POST' })
+      );
     });
   });
 

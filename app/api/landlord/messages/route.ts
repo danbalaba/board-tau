@@ -54,8 +54,25 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { listingId, receiverId, content } = body;
 
-    if (!listingId || !receiverId || !content) {
+    if (!listingId || !receiverId || typeof content !== "string" || !content.trim()) {
       return NextResponse.json({ success: false, error: "Missing required fields" }, { status: 400 });
+    }
+
+    if (content.trim().length > 2000) {
+      return NextResponse.json({ success: false, error: "Message is too long (max 2000 characters)" }, { status: 400 });
+    }
+
+    // Ownership check: prevent cross-landlord IDOR under another host's listing
+    const ownedListing = await db.listing.findFirst({
+      where: { id: listingId, userId: user.id },
+      select: { id: true, title: true }
+    });
+
+    if (!ownedListing) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You do not own this listing." },
+        { status: 403 }
+      );
     }
 
     // Verify messaging is open for this listing & tenant
@@ -117,11 +134,6 @@ export async function POST(request: NextRequest) {
     const decryptedMessageForBroadcast = { ...message, content: displayContent };
 
     // 2. Create the notification for the tenant
-    const listing = await db.listing.findUnique({
-      where: { id: listingId },
-      select: { title: true }
-    });
-
     const deepLink = `/messages?token=${encryptChatToken(listingId, user.id)}`;
 
     await createNotification({
@@ -132,25 +144,23 @@ export async function POST(request: NextRequest) {
       link: deepLink,
     });
 
-    // 3. Trigger Email Notification (Await to ensure delivery)
-    try {
-      const receiver = await db.user.findUnique({
-        where: { id: receiverId },
-        select: { email: true, name: true }
-      });
-
+    // 3. Trigger Email Notification asynchronously (non-blocking so slow SMTP does not stall chat)
+    db.user.findUnique({
+      where: { id: receiverId },
+      select: { email: true, name: true }
+    }).then((receiver) => {
       if (receiver?.email) {
-        await sendNewMessageEmail(
+        return sendNewMessageEmail(
           receiver,
           currentUser.name || "Host",
-          listing?.title || "Property Listing",
+          ownedListing.title || "Property Listing",
           displayContent.substring(0, 100),
           deepLink
         );
       }
-    } catch (emailErr) {
+    }).catch((emailErr) => {
       console.error("Failed to send tenant email notification:", emailErr);
-    }
+    });
 
     // 4. Trigger Pusher for real-time update
     const channel = `private-chat-${listingId}-${[user.id, receiverId].sort().join("-")}`;
@@ -197,6 +207,14 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Missing required fields" }, { status: 400 });
     }
 
+    const ownedListing = await db.listing.findFirst({
+      where: { id: listingId, userId: user.id },
+      select: { id: true }
+    });
+    if (!ownedListing) {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    }
+
     // Update all messages in this conversation
     await db.message.updateMany({
       where: {
@@ -207,7 +225,7 @@ export async function PATCH(request: NextRequest) {
         ]
       },
       data: {
-        isArchived: archive
+        isArchived: Boolean(archive)
       }
     });
 
@@ -243,6 +261,14 @@ export async function PUT(request: NextRequest) {
 
     if (!listingId || !tenantId) {
       return NextResponse.json({ success: false, error: "Missing required fields" }, { status: 400 });
+    }
+
+    const ownedListing = await db.listing.findFirst({
+      where: { id: listingId, userId: user.id },
+      select: { id: true }
+    });
+    if (!ownedListing) {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
 
     await db.message.updateMany({
@@ -290,6 +316,14 @@ export async function DELETE(request: NextRequest) {
 
     if (!listingId || !tenantId) {
       return NextResponse.json({ success: false, error: "Missing required fields" }, { status: 400 });
+    }
+
+    const ownedListing = await db.listing.findFirst({
+      where: { id: listingId, userId: user.id },
+      select: { id: true }
+    });
+    if (!ownedListing) {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
 
     await db.message.deleteMany({

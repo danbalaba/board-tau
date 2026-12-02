@@ -1,3 +1,5 @@
+export const revalidate = 86400;
+
 import React from 'react';
 import { Metadata } from 'next';
 import Link from 'next/link';

@@ -155,5 +155,6 @@ module.exports = {
     hoverOnlyWhenSupported: true,
   },
   plugins: [
-    require('lightswind/plugin'),require('tailwindcss-animate')],
+    require('tailwindcss-animate'),
+  ],
 };

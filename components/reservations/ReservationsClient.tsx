@@ -200,10 +200,14 @@ const ReservationsClient: React.FC<ReservationsClientProps> = ({
     const searchParams = useSearchParams();
     const statusParam = searchParams.get("status");
     const methodParam = searchParams.get("method");
+    const sessionIdParam = searchParams.get("session_id");
+    const hasSyncedPaymentRef = React.useRef(false);
+    const cancellingRef = React.useRef(false);
 
     // Step 2b: Handle Auto-Sync on successful payment redirect
     useEffect(() => {
-        if (statusParam === "success" && isMounted) {
+        if (statusParam === "success" && isMounted && !hasSyncedPaymentRef.current) {
+            hasSyncedPaymentRef.current = true;
             const syncPayment = async () => {
                 const toastId = toast.loading("Verifying your payment... Just a moment!");
 
@@ -211,8 +215,12 @@ const ReservationsClient: React.FC<ReservationsClientProps> = ({
                     // 1. Give it 1 second for the webhook to potentially beat us to it
                     await new Promise(resolve => setTimeout(resolve, 1500));
 
-                    // 2. Call the manual sync API to force update the DB
-                    const response = await fetch("/api/reservations/sync-payment");
+                    // 2. Call the manual sync API via POST (never mutating GET) to verify with provider
+                    const response = await fetch("/api/reservations/sync-payment", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(sessionIdParam ? { sessionId: sessionIdParam } : {}),
+                    });
                     if (!response) {
                         throw new Error("No response received from sync-payment API");
                     }
@@ -224,8 +232,6 @@ const ReservationsClient: React.FC<ReservationsClientProps> = ({
                     if (data.success) {
                         toast.success("Payment Received! Your room is now RESERVED.", { id: toastId, duration: 5000 });
                         // 3. Force a refresh to show the "RESERVED" badge instantly
-                        router.refresh();
-
                         router.refresh();
                     } else {
                         // Already sync-ed or no pending found, just refresh
@@ -248,7 +254,7 @@ const ReservationsClient: React.FC<ReservationsClientProps> = ({
             toast.error("Payment was cancelled or failed. Please try again.");
             window.history.replaceState({}, '', '/reservations');
         }
-    }, [statusParam, isMounted, router]);
+    }, [statusParam, sessionIdParam, isMounted, router]);
 
     const hasAutoOpened = React.useRef(false);
     
@@ -352,8 +358,9 @@ const ReservationsClient: React.FC<ReservationsClientProps> = ({
     };
 
     const handleFinalCancel = async () => {
-        if (!reservationToCancel) return;
+        if (!reservationToCancel || cancellingRef.current) return;
 
+        cancellingRef.current = true;
         setIsCancelling(true);
         try {
             const response = await fetch(`/api/reservations/${reservationToCancel.id}/cancel`, {
@@ -385,6 +392,7 @@ const ReservationsClient: React.FC<ReservationsClientProps> = ({
         } catch (error: any) {
             alert(error.message || "An error occurred");
         } finally {
+            cancellingRef.current = false;
             setIsCancelling(false);
         }
     };

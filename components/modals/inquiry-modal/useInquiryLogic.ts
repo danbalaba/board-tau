@@ -88,11 +88,16 @@ export const useInquiryLogic = (
   
   // OTP State
   const [isOTPVerified, setIsOTPVerified] = useState(false);
+  const [isOtpProcessing, setIsOtpProcessing] = useState(false);
   const [hasSentInitialOTP, setHasSentInitialOTP] = useState(false);
   const [userEmail, setUserEmail] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
   const [otpAttemptLimitReached, setOtpAttemptLimitReached] = useState(false);
   const [lockoutCountdown, setLockoutCountdown] = useState(0);
+
+  const otpSubmittingRef = useRef(false);
+  const formSubmittingRef = useRef(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     // Fetch user email for OTP
@@ -480,10 +485,10 @@ export const useInquiryLogic = (
 
     // Completing Step 7: Verify OTP
     if (currentStep === 7 && isValid && hasData && !isOTPVerified) {
+      if (otpSubmittingRef.current) return;
+      otpSubmittingRef.current = true;
+      setIsOtpProcessing(true);
       try {
-        const { isProcessing: _setLoading } = (window as any)._setIsProcessing || {};
-        if (_setLoading) _setLoading(true);
-        
         await axios.post('/api/inquiries/otp/verify', { email: userEmail, otp: getValues('otp') });
         setIsOTPVerified(true);
         responsiveToast.success("Identity verified successfully!");
@@ -507,13 +512,15 @@ export const useInquiryLogic = (
           responsiveToast.error(msg);
         }
         
-        // If suspended by brute force, immediately kick them to lockout
+        // If suspended by brute force, route through signed restriction redirect
         if (msg.includes('AccountSuspended')) {
-           window.location.href = '/auth/suspended?secure=1';
+          window.location.href = userEmail
+            ? `/api/auth/error?error=${encodeURIComponent(`AccountSuspended:${userEmail}`)}`
+            : '/auth/suspended';
         }
       } finally {
-        const { isProcessing: _setLoading } = (window as any)._setIsProcessing || {};
-        if (_setLoading) _setLoading(false);
+        otpSubmittingRef.current = false;
+        setIsOtpProcessing(false);
       }
       return;
     }
@@ -525,7 +532,7 @@ export const useInquiryLogic = (
   };
 
   const handlePrevStep = () => {
-    if (isIDProcessing || isSelfieProcessing || isProcessing) return;
+    if (isIDProcessing || isSelfieProcessing || isProcessing || isOtpProcessing) return;
     if (currentStep === 6 && selfieRetakeNeeded) {
       handleRetakeSelfie();
       return;
@@ -535,7 +542,7 @@ export const useInquiryLogic = (
   };
 
   const handleStepClick = (targetStep: number) => {
-    if (isIDProcessing || isSelfieProcessing || isProcessing) return;
+    if (isIDProcessing || isSelfieProcessing || isProcessing || isOtpProcessing) return;
     if (targetStep <= maxUnlockedStep && targetStep !== currentStep) {
       setDirection(targetStep > currentStep ? 1 : -1);
       setCurrentStep(targetStep);
@@ -543,8 +550,16 @@ export const useInquiryLogic = (
   };
 
   const onSubmitForm = async (data: FormData) => {
+    if (formSubmittingRef.current || submitted) return;
+    formSubmittingRef.current = true;
     try {
       setIsUploading(true);
+      if (!idempotencyKeyRef.current) {
+        idempotencyKeyRef.current =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `inq-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      }
       const uploadTasks = [];
       let profilePhotoUrl = null;
       let idAttachmentUrl = null;
@@ -612,14 +627,17 @@ export const useInquiryLogic = (
         profilePhotoUrl,
         idAttachmentUrl,
         tenantSignature: signatureUrl, // Pass URL instead of base64
+        idempotencyKey: idempotencyKeyRef.current,
       };
 
       await onSubmit(inquiryData);
+      idempotencyKeyRef.current = null;
       setSubmitted(true);
       setTimeout(() => router.push("/inquiries"), 1500);
     } catch (error) {
       console.error("Error submitting inquiry:", error);
       responsiveToast.error("Failed to submit inquiry. Please try again.");
+      formSubmittingRef.current = false;
     } finally {
       setIsUploading(false);
     }
@@ -628,7 +646,7 @@ export const useInquiryLogic = (
   return {
     currentStep, setCurrentStep,
     currentImageIndex, setCurrentImageIndex,
-    submitted, isUploading, isProcessing, isIDProcessing, isSelfieProcessing, isEngineReady,
+    submitted, isUploading, isProcessing: isProcessing || isOtpProcessing, isOtpProcessing, setIsOtpProcessing, isIDProcessing, isSelfieProcessing, isEngineReady,
     webcamRef,
     isFaceAligned, isIDAligned, isPhoneDetected,
     hasReadGuidelines, setHasReadGuidelines,
